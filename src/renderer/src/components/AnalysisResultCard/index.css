@@ -1,14 +1,14 @@
+/* Marathon HUD — Analysis Result Sub-Views (Summary / KeyPoints / MindMap) */
 .analysis-result-card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
   overflow: hidden;
 }
 
 .ai-card-tabs {
   display: flex;
   border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
+  background: var(--bg-dark);
 }
 
 .ai-card-tabs button {
@@ -16,8 +16,9 @@
   background: transparent;
   color: var(--text-sub);
   padding: 9px 14px;
-  font-size: 12.5px;
-  font-weight: 500;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -26,7 +27,7 @@
 }
 
 .ai-card-tabs button:hover {
-  color: var(--text-main);
+  color: var(--bone);
 }
 
 .ai-card-tabs button.active {
@@ -41,10 +42,11 @@
 
 .summary-text {
   font-size: 14px;
-  line-height: 1.8;
+  line-height: 1.85;
   color: var(--text-main);
   white-space: pre-wrap;
   user-select: text;
+  max-width: 840px;
 }
 
 .key-point-list {
@@ -58,28 +60,29 @@
   align-items: flex-start;
   gap: 12px;
   padding: 12px 14px;
-  background: var(--bg-panel);
+  background: var(--bg-dark);
   border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  transition: border-color 0.15s;
+  border-left: 3px solid var(--border-strong);
+  transition: border-color 0.14s, background-color 0.14s;
 }
 
 .key-point-row:hover {
   border-color: var(--border-strong);
+  border-left-color: var(--primary);
+  background: var(--bg-card);
 }
 
 .key-point-time {
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-weight: 600;
+  font-size: 11px;
+  font-weight: 700;
   padding: 3px 8px;
-  border-radius: var(--radius-xs);
   border: 1px solid var(--primary-border);
-  background: var(--primary-20);
+  background: var(--primary-10);
   color: var(--primary);
   cursor: pointer;
-  transition: background-color 0.12s;
+  transition: background-color 0.12s, color 0.12s;
 }
 
 .key-point-time:hover {
@@ -100,16 +103,15 @@
   gap: 8px;
   font-size: 13.5px;
   font-weight: 600;
-  color: var(--text-main);
+  color: var(--bone);
   margin-bottom: 4px;
 }
 
 .importance {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   padding: 1px 6px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-elevated);
+  background: var(--bg-panel);
   border: 1px solid var(--border);
   color: var(--text-sub);
 }
@@ -133,23 +135,21 @@
 .mind-map-label {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   padding: 5px 8px;
-  border-radius: var(--radius-xs);
   transition: background-color 0.12s;
 }
 
 .mind-map-label:hover {
-  background: var(--bg-hover);
+  background: var(--bg-card);
 }
 
 .tree-toggle {
-  border: 1px solid var(--border);
-  background: var(--bg-panel);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-dark);
   color: var(--primary);
   width: 20px;
   height: 20px;
-  border-radius: var(--radius-xs);
   display: inline-flex;
   align-items: center;
   justify-content: center;

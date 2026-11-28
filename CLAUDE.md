@@ -21,9 +21,10 @@ src/
 │       ├── audio-extractor.ts     # ffmpeg 音频提取 (16kHz WAV)
 │       ├── transcriber.ts         # whisper.cpp ASR (Vulkan GPU)
 │       ├── ocr-extractor.ts       # [NEW] OCR 硬字幕提取 (RapidOCR + DirectML)
-│       ├── content-analyzer.ts    # LLM 分析 (Prompt/Preset路由/文章生成)
+│       ├── llm-config.ts          # [NEW] 多模型 API 加密配置 (safeStorage) + 本机模型扫描 + 费用估算
+│       ├── content-analyzer.ts    # LLM 分析 (多供应商调用/Token统计/Prompt路由/文章生成)
 │       ├── translator.ts          # [NEW] LLM 段落翻译 (原文→中文, 双语对照)
-│       └── analysis-pipeline.ts   # 分析流水线编排 (URL+已有文本+OCR+翻译)
+│       └── analysis-pipeline.ts   # 分析流水线编排 (URL+已有文本+OCR+翻译+历史归档+耗时统计)
 ├── prompts/                       # [NEW] Prompt 预设定义
 │   ├── common.ts                  #   公共规则 + 动态字数函数
 │   ├── classification.ts          #   Stage 0 内容分类 prompt
@@ -33,10 +34,11 @@ src/
 │   └── index.ts                   # contextBridge API
 └── renderer/
     └── src/
-        ├── App.tsx                # 主界面 (下载/访谈/视频分析)
+        ├── App.tsx                # 主界面 (Marathon HUD 无边框控制台: 下载/分析/访谈/配置)
         ├── env.d.ts               # 渲染进程类型声明 (新 API 类型加这里!)
         └── components/
-            ├── VideoAnalysisPanel/ # 视频分析面板 (URL分析+已有文本+LLM设置+策略选择)
+            ├── MarathonHud/       # [NEW] 自定义无边框顶栏 + 矢量战术开关 + 蓝图 GridJoint 节点
+            ├── VideoAnalysisPanel/ # 视频分析工作台 (5段连接流水线+多模型策略+实时监控+历史回溯)
             ├── AnalysisResultCard/ # 分析结果子组件 (摘要/要点/思维导图)
             └── ...
 resources/
@@ -72,7 +74,10 @@ resources/
 - 输出: `{savePath}/article/{title}/` (transcript.txt / transcript.json / transcript.bilingual.md / README.md / analysis.md / analysis.prompt.md / analysis.json)
 
 **Phase 2 — LLM 深度分析 ✅:**
-- Provider: DeepSeek (默认), OpenAI-compatible, Codex CLI
+- 多模型 Provider (`llm-config.ts`): DeepSeek (`deepseek-v4-flash` 默认 / `deepseek-v4-pro` / `deepseek-chat` / `deepseek-reasoner`), OpenAI, Gemini, Claude (支持原生 Anthropic 协议), 智谱 GLM, 通义千问, 本地模型 (通用扫描 Ollama `:11434` / llama.cpp `:8080` / LM Studio `:1234` / vLLM `:8000` + 自定义端口), 自定义 OpenAI 兼容 API, Codex CLI
+- Key 安全与打包隔离: Electron `safeStorage` 加密存于 `userData/llm-providers.json`；开发模式 DeepSeek 自动回退 `.env`，**打包后绝不内置或读取 `.env`**，需用户手动填写保存
+- 全透明执行监控 + 耗时/Token/费用总结: 实时展示 5 阶段执行流水日志；完成后汇总总耗时、各阶段耗时、Token 消耗与预估费用 (`metrics` 持久化写入 JSON)
+- 历史记录回溯与存储管理: 自动扫描 `{savePath}/article/*`，支持一键零 Token 恢复历史报告、查看磁盘占用、定位目录及二次确认删除
 - 两阶段分析: 先按 chunk 提取结构化素材 ([FC]/[OP]/[SP]/[RT] 标记), 再合成深度文章
 - 广告/赞助内容自动过滤
 - 文章含: 结论/内容概览/论证主线/事实数字表/事实观点拆分/修辞分析/可信度五维评分/追问/速读
@@ -111,6 +116,7 @@ resources/
 - 分析模板优化 (TED 演讲等特定内容类型)
 
 **Phase 3.7 已完成 (2026-07-02)**: 模型默认 large-v3 / yt-dlp 更新入口 / 全语言 transcript.md / JS runtime 修复
+**Phase 3.8 已完成 (2026-11-28)**: Marathon Industrial HUD UI 全面升级（无边框自定义顶栏、本地 Barlow Condensed + JetBrains Mono + Noto Sans SC 字体、矢量战术开关、蓝图 GridJoint 交接节点、44 格点阵进度条与多流防回跌、横版双栏确认弹窗、堆叠 Toast 队列、悬停显隐滚动条）；多模型加密配置 + 通用本机模型扫描；5 阶段实时执行监控 + Token/费用/耗时总结；分析历史记录回溯与磁盘删除管理；修复分析流水线 `yt-dlp` 仅监听 stderr 导致 0% 卡死与 Windows 全角文件名删除失败 Bug。
 
 详见 `.claude/skills/video-analysis/plan.md`
 
@@ -136,6 +142,9 @@ resources/
 18. **已有文件夹分析**: `readExistingTranscript` 优先读 `transcript.json`（含真实 segments + 时间戳），Fallback 到 `transcript.txt`。JSON 里的 segments 用于 `groupTranscriptParagraphs` 精确分段，纯文本则按句末标点拆分。
 19. **yt-dlp YouTube 下载**: 必须传 `--js-runtimes node`，否则 YouTube 提取已弃用无 JS runtime 的模式，会导致 HTTP 403。系统需安装 Node.js 且在 PATH 中。
 20. **yt-dlp 更新重启**: `restart-app` handler 在 dev 模式下返回 false 不执行 relaunch（vite dev server 会随进程退出），UI 显示手动重启提示。打包模式下正常 `app.relaunch()` + `app.exit(0)`。
+21. **analysis-pipeline yt-dlp 进度管道**: `yt-dlp --progress --newline` 进度输出到 `stdout` 而非 `stderr`；必须同时消费 `stdout` 和 `stderr`，否则既会卡 0% 进度，在 Windows 上 64KB 管道写满还会直接死锁。
+22. **Windows 删除未完成任务临时文件**: `yt-dlp` 会将 `| : ? " /` 替换为全角符号，且 `cp936` 解码会损坏韩/日文路径；`ipc.ts` 删除逻辑已做全角/归一化前缀匹配 + `EBUSY` 退避重试。
+23. **LLM Key 打包隔离**: `llm-config.ts` 中 `loadDevEnvSync()` 仅在 `!app.isPackaged` 时生效，打包后严禁读取 `.env`。
 
 ## 文档维护规则
 

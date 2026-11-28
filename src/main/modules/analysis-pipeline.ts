@@ -22,13 +22,21 @@ import {
   analyzeTranscript,
   generateAnalysisArticle,
   getDefaultModel,
+  testLLMConnection,
   type AnalysisResults,
   type AnalysisType,
   type AnalysisPreset,
   type ContentClassification,
   type LLMProvider,
+  type LLMUsageAccumulator,
   type TranscriptSegment as AnalyzerTranscriptSegment
 } from './content-analyzer'
+import {
+  llmConfigStore,
+  scanLocalLlmModels,
+  estimateLlmCost,
+  type ProviderUpdatePatch
+} from './llm-config'
 import iconv from 'iconv-lite'
 
 const store = new Store()
@@ -72,6 +80,27 @@ export interface AnalysisProgress {
   elapsed: number
 }
 
+export interface StageTimingItem {
+  code: 'FETCH' | 'AUDIO' | 'ASR' | 'TRANSLATE' | 'LLM'
+  label: string
+  durationMs: number
+  skipped?: boolean
+}
+
+export interface AnalysisRunMetrics {
+  totalDurationMs: number
+  stages: StageTimingItem[]
+  llmUsage: {
+    calls: number
+    inputTokens: number
+    outputTokens: number
+    cacheHitTokens: number
+    totalTokens: number
+    estimatedCost: number
+    currency: 'CNY' | 'USD' | 'FREE'
+  }
+}
+
 export interface AnalysisResult {
   id: string
   title: string
@@ -95,7 +124,41 @@ export interface AnalysisResult {
   llmModel?: string
   analysisPreset?: AnalysisPreset
   classification?: ContentClassification
+  metrics?: AnalysisRunMetrics
   error?: string
+}
+
+function createUsageAccumulator(): LLMUsageAccumulator {
+  return { calls: 0, inputTokens: 0, outputTokens: 0, cacheHitTokens: 0 }
+}
+
+function buildRunMetrics(
+  totalDurationMs: number,
+  stages: StageTimingItem[],
+  provider: LLMProvider,
+  model: string,
+  usage: LLMUsageAccumulator
+): AnalysisRunMetrics {
+  const { estimatedCost, currency } = estimateLlmCost(
+    provider,
+    model,
+    usage.inputTokens,
+    usage.outputTokens,
+    usage.cacheHitTokens
+  )
+  return {
+    totalDurationMs,
+    stages,
+    llmUsage: {
+      calls: usage.calls,
+      inputTokens: usage.inputTokens,
+      outputTokens: usage.outputTokens,
+      cacheHitTokens: usage.cacheHitTokens,
+      totalTokens: usage.inputTokens + usage.outputTokens,
+      estimatedCost,
+      currency
+    }
+  }
 }
 
 export interface ExistingTranscriptCandidate {
@@ -143,15 +206,19 @@ function getProcessSet(id: string): Set<ChildProcess> {
 }
 
 function getStoredApiKey(provider: LLMProvider): string {
+  const fromNew = llmConfigStore.resolveRuntimeCredentials(provider).apiKey
+  if (fromNew) return fromNew
   return String(store.get(`llm.apiKeys.${provider}`) || '')
 }
 
 function setStoredApiKey(provider: LLMProvider, apiKey: string) {
   if (!apiKey.trim()) {
     store.delete(`llm.apiKeys.${provider}`)
+    llmConfigStore.update({ providerId: provider, clearApiKey: true })
     return
   }
   store.set(`llm.apiKeys.${provider}`, apiKey.trim())
+  llmConfigStore.update({ providerId: provider, apiKey: apiKey.trim() })
 }
 
 function killAllProcesses(id: string) {
@@ -376,7 +443,11 @@ async function mergeAnalysisIntoJson(
   results: AnalysisResults,
   provider: LLMProvider,
   llmModel: string,
-  extra?: { analysisPreset?: AnalysisPreset; classification?: ContentClassification }
+  extra?: {
+    analysisPreset?: AnalysisPreset
+    classification?: ContentClassification
+    metrics?: AnalysisRunMetrics
+  }
 ) {
   try {
     const raw = await fs.readFile(jsonPath, 'utf8')
@@ -386,6 +457,7 @@ async function mergeAnalysisIntoJson(
     json.analysis = results
     if (extra?.analysisPreset) json.analysisPreset = extra.analysisPreset
     if (extra?.classification) json.classification = extra.classification
+    if (extra?.metrics) json.metrics = extra.metrics
     await fs.writeFile(jsonPath, JSON.stringify(json, null, 2), 'utf8')
   } catch {}
 }
@@ -417,7 +489,8 @@ async function runLlmAnalysis(
   request: AnalysisRequest,
   transcript: TranscriberResult,
   processSet: Set<ChildProcess>,
-  emitProgress: (stage: AnalysisStage, percent: number, overallPercent: number, message: string) => void
+  emitProgress: (stage: AnalysisStage, percent: number, overallPercent: number, message: string) => void,
+  usage?: LLMUsageAccumulator
 ): Promise<{ results: AnalysisResults; provider: LLMProvider; model: string; article: string; prompt: string; preset: AnalysisPreset; classification?: ContentClassification }> {
   const analysisTypes = request.analysisTypes || ['summary', 'key-points', 'mind-map']
   const provider = request.llmProvider || 'deepseek'
@@ -427,7 +500,7 @@ async function runLlmAnalysis(
 
   const totalTypes = analysisTypes.length
   let completedTypes = 0
-  emitProgress('analyzing', 0, 90, `开始 LLM 内容分析 (${analysisTypes.join(', ')})...`)
+  emitProgress('analyzing', 5, 88, `LLM 启动 (${provider} / ${llmModel})：准备生成摘要、要点与导图...`)
 
   const results = await analyzeTranscript(
     transcript.fullText,
@@ -440,16 +513,16 @@ async function runLlmAnalysis(
       apiBase: request.llmApiBase,
       language: request.language || 'auto',
       processSet,
+      usage,
       onProgress: (message) => {
-        // Track completed types by message pattern
         if (message.includes('完成') || message.includes('complete')) completedTypes += 0.5
-        const pct = Math.min(90, Math.round((completedTypes / totalTypes) * 100))
-        emitProgress('analyzing', pct, 90 + Math.round(pct * 0.08), message)
+        const pct = Math.min(60, Math.max(10, Math.round((completedTypes / totalTypes) * 60)))
+        emitProgress('analyzing', pct, 88 + Math.round(pct * 0.08), message)
       }
     }
   )
 
-  emitProgress('analyzing', 95, 96, '正在生成深度分析文章...')
+  emitProgress('analyzing', 65, 93, '深度文章 [1/2]: 正在识别内容类型并提取结构化素材笔记...')
   let article: { markdown: string; prompt: string; preset: Exclude<AnalysisPreset, 'auto'>; classification?: ContentClassification } | null = null
   try {
     article = await generateAnalysisArticle(
@@ -463,14 +536,14 @@ async function runLlmAnalysis(
         apiBase: request.llmApiBase,
         language: request.language || 'auto',
         processSet,
-        onProgress: (message) => emitProgress('analyzing', 96, 97.5, message)
+        usage,
+        onProgress: (message) => emitProgress('analyzing', 82, 96, message)
       },
       request.analysisPreset ?? 'auto'
     )
-    emitProgress('analyzing', 100, 98, 'LLM 内容分析完成')
+    emitProgress('analyzing', 100, 99, 'LLM 深度分析与文章合成完成')
   } catch (err) {
-    emitProgress('analyzing', 100, 98, `文章生成失败 (摘要/要点已保留): ${(err as Error).message.slice(0, 80)}`)
-    // 保留 summary/keypoints/mindmap，文章用空字符串兜底
+    emitProgress('analyzing', 100, 99, `文章生成失败 (摘要/要点已保留): ${(err as Error).message.slice(0, 80)}`)
   }
 
   return {
@@ -540,7 +613,8 @@ async function translateTranscriptIfNeeded(
   llmApiKey: string | undefined,
   llmApiBase: string | undefined,
   processSet: Set<ChildProcess>,
-  emitProgress: (stage: AnalysisStage, percent: number, overallPercent: number, message: string) => void
+  emitProgress: (stage: AnalysisStage, percent: number, overallPercent: number, message: string) => void,
+  usage?: LLMUsageAccumulator
 ): Promise<TranscriberResult> {
   // 无段落 → 跳过
   if (!transcript.paragraphs?.length) return transcript
@@ -548,19 +622,19 @@ async function translateTranscriptIfNeeded(
   // 检测原文是否已是中文 → 跳过
   const sample = transcript.paragraphs.map(p => p.text).join(' ').slice(0, 3000)
   if (isChineseText(sample)) {
-    emitProgress('translating', 100, 90, '原文已是中文，跳过翻译')
+    emitProgress('translating', 100, 86, '原文已是中文，跳过双语翻译')
     return transcript
   }
 
   // 无 LLM provider → 跳过
   const provider = llmProvider || 'deepseek'
   if (provider === 'codex-cli') {
-    emitProgress('translating', 100, 90, 'Codex CLI 暂不支持翻译，跳过')
+    emitProgress('translating', 100, 86, 'Codex CLI 暂不支持翻译，跳过')
     return transcript
   }
 
   try {
-    emitProgress('translating', 0, 82, `正在翻译 ${transcript.paragraphs.length} 个段落...`)
+    emitProgress('translating', 0, 82, `正在调用 ${provider} 翻译 ${transcript.paragraphs.length} 个段落...`)
     const result = await translateParagraphs(transcript.paragraphs, {
       sourceLanguage: transcript.language || 'en',
       targetLanguage: 'zh',
@@ -569,6 +643,7 @@ async function translateTranscriptIfNeeded(
       apiKey: llmApiKey,
       apiBase: llmApiBase,
       processSet,
+      usage,
       onProgress: (msg) => emitProgress('translating', 40, 84, msg)
     })
     emitProgress('translating', 100, 86, `翻译完成: ${result.translations.length} 段`)
@@ -817,12 +892,16 @@ async function runExistingFolderAnalysis(
   const jsonPath = join(request.folderPath, 'analysis.json')
 
   emitProgress('fetching-info', 100, 10, `已读取 ${selected.name}`)
+  const fetchMs = Date.now() - pipelineStart
+  const usage = createUsageAccumulator()
 
+  const transStart = Date.now()
   const translated = await translateTranscriptIfNeeded(
     transcript, title,
     request.llmProvider, request.llmModel, request.llmApiKey, request.llmApiBase,
-    getProcessSet(request.id), emitProgress
+    getProcessSet(request.id), emitProgress, usage
   )
+  const translateMs = Date.now() - transStart
   const analysisRequest: AnalysisRequest = {
     id: request.id,
     url: '',
@@ -832,9 +911,25 @@ async function runExistingFolderAnalysis(
     llmModel: request.llmModel,
     llmApiKey: request.llmApiKey,
     llmApiBase: request.llmApiBase,
-    analysisTypes: request.analysisTypes
+    analysisTypes: request.analysisTypes,
+    analysisPreset: request.analysisPreset
   }
-  const llm = await runLlmAnalysis(analysisRequest, translated, getProcessSet(request.id), emitProgress)
+  const llmStart = Date.now()
+  const llm = await runLlmAnalysis(analysisRequest, translated, getProcessSet(request.id), emitProgress, usage)
+  const llmMs = Date.now() - llmStart
+  const metrics = buildRunMetrics(
+    Date.now() - pipelineStart,
+    [
+      { code: 'FETCH', label: '读取归档', durationMs: fetchMs },
+      { code: 'AUDIO', label: '媒体提取', durationMs: 0, skipped: true },
+      { code: 'ASR', label: '语音识别', durationMs: 0, skipped: true },
+      { code: 'TRANSLATE', label: '双语翻译', durationMs: translateMs, skipped: !translated.translation?.paragraphs?.length },
+      { code: 'LLM', label: 'AI 分析', durationMs: llmMs }
+    ],
+    llm.provider,
+    llm.model,
+    usage
+  )
 
   try {
     await fs.access(readmePath)
@@ -853,13 +948,14 @@ async function runExistingFolderAnalysis(
     analysis: llm.results,
     translation: translated.translation,
     ...(llm.preset ? { analysisPreset: llm.preset } : {}),
-    ...(llm.classification ? { classification: llm.classification } : {})
+    ...(llm.classification ? { classification: llm.classification } : {}),
+    metrics
   }, null, 2), 'utf8')
 
   // 原文 Markdown（所有语言都生成）
   if (translated.paragraphs?.length) {
     const transcriptMdPath = join(request.folderPath, 'transcript.md')
-    const lang = translated.language || language || 'unknown'
+    const lang = translated.language || request.language || 'unknown'
     const mdLines: string[] = [
       `# ${title}`,
       '',
@@ -927,7 +1023,8 @@ async function runExistingFolderAnalysis(
     llmProvider: llm.provider,
     llmModel: llm.model,
     analysisPreset: llm.preset,
-    classification: llm.classification
+    classification: llm.classification,
+    metrics
   }
 }
 
@@ -937,6 +1034,7 @@ async function runPipeline(
 ): Promise<AnalysisResult> {
   const { id, url, savePath, sessData, strategy = 'subtitle-first', model = 'large-v3', language = 'auto' } = request
   const pipelineStart = Date.now()
+  const usage = createUsageAccumulator()
 
   const emitProgress = (stage: AnalysisStage, percent: number, overallPercent: number, message: string) => {
     const elapsed = Math.floor((Date.now() - pipelineStart) / 1000)
@@ -955,6 +1053,9 @@ async function runPipeline(
     const ytDlpPath = getBinaryPath('yt-dlp')
     const args = [
       url, '-J', '--no-playlist', '--rm-cache-dir',
+      '--js-runtimes', 'node',
+      '--user-agent',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       ...getProxyArgs(url)
     ]
     if (cookieFilePath) args.push('--cookies', cookieFilePath)
@@ -992,6 +1093,7 @@ async function runPipeline(
   })
 
   const durationMin = Math.round((videoInfo.duration || 0) / 60)
+  const fetchMs = Date.now() - pipelineStart
   emitProgress('fetching-info', 100, 10, `视频: ${videoInfo.title} · ${durationMin}min · ${videoInfo.hasSubtitles ? '有字幕' : '无字幕'}`)
 
   // === Step 2: 尝试外挂字幕 (subtitle-first 策略) ===
@@ -1008,20 +1110,37 @@ async function runPipeline(
       if (subtitleResult && isReadableTranscript(subtitleResult)) {
         killAllProcesses(id)
 
+        const transStart = Date.now()
         const translatedSub = await translateTranscriptIfNeeded(
           subtitleResult, videoInfo.title,
           request.llmProvider, request.llmModel, request.llmApiKey, request.llmApiBase,
-          getProcessSet(id), emitProgress
+          getProcessSet(id), emitProgress, usage
         )
+        const translateMs = Date.now() - transStart
 
         const safeTitle = safeFilename(videoInfo.title)
         const files = await saveAnalysisFiles(savePath, safeTitle,
           { title: videoInfo.title, url },
           'external', model, language, translatedSub)
-        const llm = await runLlmAnalysis(request, translatedSub, getProcessSet(id), emitProgress)
+        const llmStart = Date.now()
+        const llm = await runLlmAnalysis(request, translatedSub, getProcessSet(id), emitProgress, usage)
+        const llmMs = Date.now() - llmStart
         await appendAnalysisToReadme(files.readme, llm.results)
-        await mergeAnalysisIntoJson(files.json, llm.results, llm.provider, llm.model, { analysisPreset: llm.preset, classification: llm.classification })
         const readableFiles = await writeReadableAnalysisFiles(files.articleDir, videoInfo.title, llm)
+        const metrics = buildRunMetrics(
+          Date.now() - pipelineStart,
+          [
+            { code: 'FETCH', label: '获取信息', durationMs: fetchMs },
+            { code: 'AUDIO', label: '外挂字幕', durationMs: 0, skipped: true },
+            { code: 'ASR', label: '语音识别', durationMs: 0, skipped: true },
+            { code: 'TRANSLATE', label: '双语翻译', durationMs: translateMs, skipped: !translatedSub.translation?.paragraphs?.length },
+            { code: 'LLM', label: 'AI 分析', durationMs: llmMs }
+          ],
+          llm.provider,
+          llm.model,
+          usage
+        )
+        await mergeAnalysisIntoJson(files.json, llm.results, llm.provider, llm.model, { analysisPreset: llm.preset, classification: llm.classification, metrics })
 
         emitProgress('done', 100, 100, `字幕分析完成, 已保存到 article/${safeTitle}/`)
         return {
@@ -1036,7 +1155,8 @@ async function runPipeline(
           llmProvider: llm.provider,
           llmModel: llm.model,
           analysisPreset: llm.preset,
-          classification: llm.classification
+          classification: llm.classification,
+          metrics
         }
       }
       emitProgress('downloading', 100, 25, '外挂字幕不可用, 切换到 ASR 模式')
@@ -1064,23 +1184,37 @@ async function runPipeline(
         '-o', join(savePath, `${videoFilenameOcr}.%(ext)s`),
         '-f', 'bestvideo[height<=720]+bestaudio/best[height<=720]',
         '--merge-output-format', 'mp4',
-        '--no-playlist', '--rm-cache-dir', '--newline',
+        '--no-playlist', '--rm-cache-dir', '--progress', '--newline',
+        '--js-runtimes', 'node',
+        '--user-agent',
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         ...getProxyArgs(url)
       ]
       if (cookieFile) args.push('--cookies', cookieFile)
       const proc = spawn(ytDlpPath, args)
       registerProcess(id, proc)
-      proc.stderr?.on('data', (data: Buffer) => {
+      let ocrStderr = ''
+      const handleOcrDlOutput = (data: Buffer, isErr: boolean) => {
         const text = decodeOutput(data)
-        const pMatch = text.match(/(\d{1,3}(?:\.\d+)?)%/)
-        if (pMatch) {
-          const pct = parseFloat(pMatch[1])
-          emitProgress('downloading', pct, 25 + (pct * 0.3), `下载中 ${pct.toFixed(1)}%`)
+        if (isErr) ocrStderr = (ocrStderr + text).slice(-600)
+        const lines = text.split(/[\r\n]+/)
+        let lastPct: number | null = null
+        for (const line of lines) {
+          const m = line.match(/\[download\]\s+(\d{1,3}(?:\.\d+)?)%/)
+          if (m) {
+            const v = parseFloat(m[1])
+            if (!isNaN(v)) lastPct = Math.min(100, Math.max(0, v))
+          }
         }
-      })
+        if (lastPct !== null) {
+          emitProgress('downloading', Math.round(lastPct), Math.round(25 + lastPct * 0.3), `下载中 ${lastPct.toFixed(1)}%`)
+        }
+      }
+      proc.stdout?.on('data', (data: Buffer) => handleOcrDlOutput(data, false))
+      proc.stderr?.on('data', (data: Buffer) => handleOcrDlOutput(data, true))
       proc.on('close', (code) => {
         cleanupCookieFile(cookieFile)
-        code === 0 ? resolve() : reject(new Error(`视频下载失败, 退出码: ${code}`))
+        code === 0 ? resolve() : reject(new Error(`视频下载失败, 退出码: ${code}${ocrStderr ? ', ' + ocrStderr.slice(-300) : ''}`))
       })
       proc.on('error', (err) => reject(new Error(`无法启动 yt-dlp: ${err.message}`)))
     })
@@ -1134,19 +1268,36 @@ async function runPipeline(
     emitProgress('cross-validating', 100, 82,
       `Cross-validation complete: matched ${validation.stats.matched}, corrected ${validation.stats.corrected}, discarded OCR-only ${validation.stats.ocrOnly}, kept ASR-only ${validation.stats.asrOnly}`)
 
+    const ocrTransStart = Date.now()
     const translatedOcr = await translateTranscriptIfNeeded(
       transcriptOcr, videoInfo.title,
       request.llmProvider, request.llmModel, request.llmApiKey, request.llmApiBase,
-      procSet, emitProgress
+      procSet, emitProgress, usage
     )
+    const ocrTranslateMs = Date.now() - ocrTransStart
 
     const safeTitleOcr = safeFilename(videoInfo.title)
     const filesOcr = await saveAnalysisFiles(savePath, safeTitleOcr,
       { title: videoInfo.title, url }, 'ocr', model, language, translatedOcr)
-    const llmOcr = await runLlmAnalysis(request, translatedOcr, procSet, emitProgress)
+    const ocrLlmStart = Date.now()
+    const llmOcr = await runLlmAnalysis(request, translatedOcr, procSet, emitProgress, usage)
+    const ocrLlmMs = Date.now() - ocrLlmStart
     await appendAnalysisToReadme(filesOcr.readme, llmOcr.results)
-    await mergeAnalysisIntoJson(filesOcr.json, llmOcr.results, llmOcr.provider, llmOcr.model, { analysisPreset: llmOcr.preset, classification: llmOcr.classification })
     const readableFilesOcr = await writeReadableAnalysisFiles(filesOcr.articleDir, videoInfo.title, llmOcr)
+    const ocrMetrics = buildRunMetrics(
+      Date.now() - pipelineStart,
+      [
+        { code: 'FETCH', label: '获取信息', durationMs: fetchMs },
+        { code: 'AUDIO', label: '媒体下载', durationMs: Math.max(0, ocrTransStart - pipelineStart - fetchMs - (asrResult.processingTime || 0)) },
+        { code: 'ASR', label: 'ASR+OCR', durationMs: asrResult.processingTime + ocrResult.processingTime },
+        { code: 'TRANSLATE', label: '双语翻译', durationMs: ocrTranslateMs, skipped: !translatedOcr.translation?.paragraphs?.length },
+        { code: 'LLM', label: 'AI 分析', durationMs: ocrLlmMs }
+      ],
+      llmOcr.provider,
+      llmOcr.model,
+      usage
+    )
+    await mergeAnalysisIntoJson(filesOcr.json, llmOcr.results, llmOcr.provider, llmOcr.model, { analysisPreset: llmOcr.preset, classification: llmOcr.classification, metrics: ocrMetrics })
 
     try { await fs.unlink(videoPathOcr) } catch {}
     try { await fs.unlink(audioPath) } catch {}
@@ -1172,11 +1323,13 @@ async function runPipeline(
       llmProvider: llmOcr.provider,
       llmModel: llmOcr.model,
       analysisPreset: llmOcr.preset,
-      classification: llmOcr.classification
+      classification: llmOcr.classification,
+      metrics: ocrMetrics
     }
   }
 
   // === Step 3: 下载视频 ===
+  const mediaStart = Date.now()
   emitProgress('downloading', 0, 25, '正在下载视频...')
 
   const videoFilename = `analysis_${id}_video`
@@ -1192,7 +1345,10 @@ async function runPipeline(
       '-o', join(savePath, `${videoFilename}.%(ext)s`),
       '-f', 'bestvideo[height<=720]+bestaudio/best[height<=720]',
       '--merge-output-format', 'mp4',
-      '--no-playlist', '--rm-cache-dir', '--newline',
+      '--no-playlist', '--rm-cache-dir', '--progress', '--newline',
+      '--js-runtimes', 'node',
+      '--user-agent',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
       ...getProxyArgs(url)
     ]
     if (cookieFile) args.push('--cookies', cookieFile)
@@ -1201,15 +1357,24 @@ async function runPipeline(
     registerProcess(id, proc)
 
     let stderr = ''
-    proc.stderr?.on('data', (data: Buffer) => {
+    const handleDlOutput = (data: Buffer, isErr: boolean) => {
       const text = decodeOutput(data)
-      stderr += text.slice(-500)  // keep last 500 chars for error context
-      const pMatch = text.match(/(\d{1,3}(?:\.\d+)?)%/)
-      if (pMatch) {
-        const pct = parseFloat(pMatch[1])
-        emitProgress('downloading', pct, 25 + (pct * 0.3), `下载中 ${pct.toFixed(1)}%`)
+      if (isErr) stderr = (stderr + text).slice(-600)
+      const lines = text.split(/[\r\n]+/)
+      let lastPct: number | null = null
+      for (const line of lines) {
+        const m = line.match(/\[download\]\s+(\d{1,3}(?:\.\d+)?)%/)
+        if (m) {
+          const v = parseFloat(m[1])
+          if (!isNaN(v)) lastPct = Math.min(100, Math.max(0, v))
+        }
       }
-    })
+      if (lastPct !== null) {
+        emitProgress('downloading', Math.round(lastPct), Math.round(25 + lastPct * 0.3), `下载中 ${lastPct.toFixed(1)}%`)
+      }
+    }
+    proc.stdout?.on('data', (data: Buffer) => handleDlOutput(data, false))
+    proc.stderr?.on('data', (data: Buffer) => handleDlOutput(data, true))
 
     proc.on('close', (code) => {
       cleanupCookieFile(cookieFile)
@@ -1241,8 +1406,10 @@ async function runPipeline(
   })
 
   emitProgress('extracting-audio', 100, 65, '音频提取完成')
+  const mediaMs = Date.now() - mediaStart
 
   // === Step 5: ASR 转录 ===
+  const asrStart = Date.now()
   emitProgress('transcribing', 0, 65, '正在语音识别...')
 
   const transcript = await transcribe(audioPath, {
@@ -1253,25 +1420,43 @@ async function runPipeline(
     },
     processSet: procSet  // ← 关键: 让 transcribe 的 whisper-cli 进程可被取消
   })
+  const asrMs = Date.now() - asrStart
 
   emitProgress('transcribing', 100, 82, `转录完成, ${transcript.segments.length} 个片段`)
 
   // === 翻译 ===
+  const transStart = Date.now()
   const translated = await translateTranscriptIfNeeded(
     transcript, videoInfo.title,
     request.llmProvider, request.llmModel, request.llmApiKey, request.llmApiBase,
-    procSet, emitProgress
+    procSet, emitProgress, usage
   )
+  const translateMs = Date.now() - transStart
 
   // === 保存到 article/ ===
   const safeTitle = safeFilename(videoInfo.title)
   const files = await saveAnalysisFiles(savePath, safeTitle,
     { title: videoInfo.title, url },
     'asr', model, language, translated)
-  const llm = await runLlmAnalysis(request, translated, procSet, emitProgress)
+  const llmStart = Date.now()
+  const llm = await runLlmAnalysis(request, translated, procSet, emitProgress, usage)
+  const llmMs = Date.now() - llmStart
   await appendAnalysisToReadme(files.readme, llm.results)
-  await mergeAnalysisIntoJson(files.json, llm.results, llm.provider, llm.model, { analysisPreset: llm.preset, classification: llm.classification })
   const readableFiles = await writeReadableAnalysisFiles(files.articleDir, videoInfo.title, llm)
+  const metrics = buildRunMetrics(
+    Date.now() - pipelineStart,
+    [
+      { code: 'FETCH', label: '获取信息', durationMs: fetchMs },
+      { code: 'AUDIO', label: '下载提取', durationMs: mediaMs },
+      { code: 'ASR', label: '语音识别', durationMs: asrMs },
+      { code: 'TRANSLATE', label: '双语翻译', durationMs: translateMs, skipped: !translated.translation?.paragraphs?.length },
+      { code: 'LLM', label: 'AI 分析', durationMs: llmMs }
+    ],
+    llm.provider,
+    llm.model,
+    usage
+  )
+  await mergeAnalysisIntoJson(files.json, llm.results, llm.provider, llm.model, { analysisPreset: llm.preset, classification: llm.classification, metrics })
 
   // === 清理临时文件 ===
   try { await fs.unlink(videoPath) } catch {}
@@ -1299,7 +1484,8 @@ async function runPipeline(
     llmProvider: llm.provider,
     llmModel: llm.model,
     analysisPreset: llm.preset,
-    classification: llm.classification
+    classification: llm.classification,
+    metrics
   }
 }
 
@@ -1421,6 +1607,158 @@ async function cleanupAnalysisFiles(savePath: string, id: string) {
   }
 }
 
+// ===== 分析历史记录扫描 / 加载 / 删除 =====
+
+export interface AnalysisHistoryItem {
+  folderPath: string
+  folderName: string
+  title: string
+  url: string
+  analyzedAt: string
+  subtitleSource: 'external' | 'asr' | 'ocr' | 'none'
+  llmProvider?: string
+  llmModel?: string
+  hasArticle: boolean
+  hasBilingual: boolean
+  keyPointsCount: number
+  sizeBytes: number
+  metrics?: AnalysisRunMetrics
+}
+
+async function getFolderSizeBytes(dirPath: string): Promise<number> {
+  const entries = await fs.readdir(dirPath, { withFileTypes: true }).catch(() => [])
+  let total = 0
+  for (const e of entries) {
+    if (!e.isFile()) continue
+    const st = await fs.stat(join(dirPath, e.name)).catch(() => null)
+    if (st) total += st.size
+  }
+  return total
+}
+
+async function listAnalysisHistory(savePath: string): Promise<{
+  articleRoot: string
+  totalBytes: number
+  items: AnalysisHistoryItem[]
+}> {
+  const articleRoot = join(savePath, 'article')
+  const entries = await fs.readdir(articleRoot, { withFileTypes: true }).catch(() => [])
+  const items: AnalysisHistoryItem[] = []
+  let totalBytes = 0
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue
+    const folderPath = join(articleRoot, entry.name)
+    const transcriptJsonPath = join(folderPath, 'transcript.json')
+    const analysisJsonPath = join(folderPath, 'analysis.json')
+    const analysisMdPath = join(folderPath, 'analysis.md')
+    const bilingualMdPath = join(folderPath, 'transcript.bilingual.md')
+
+    let tJson: any = null
+    let aJson: any = null
+    try { tJson = JSON.parse(await fs.readFile(transcriptJsonPath, 'utf8')) } catch {}
+    try { aJson = JSON.parse(await fs.readFile(analysisJsonPath, 'utf8')) } catch {}
+
+    const hasArticle = await fs.access(analysisMdPath).then(() => true).catch(() => false)
+    const hasBilingual = await fs.access(bilingualMdPath).then(() => true).catch(() => false)
+
+    if (!tJson && !aJson && !hasArticle) continue
+
+    const sizeBytes = await getFolderSizeBytes(folderPath)
+    totalBytes += sizeBytes
+
+    const stat = await fs.stat(folderPath).catch(() => null)
+    const fallbackDate = stat ? new Date(stat.mtimeMs).toISOString().replace('T', ' ').slice(0, 19) : ''
+    const mergedAnalysis = aJson?.analysis || tJson?.analysis || {}
+
+    items.push({
+      folderPath,
+      folderName: entry.name,
+      title: String(aJson?.title || tJson?.title || entry.name),
+      url: String(tJson?.url || ''),
+      analyzedAt: String(aJson?.analyzedAt || tJson?.analyzedAt || fallbackDate),
+      subtitleSource: (tJson?.subtitleSource || 'none') as AnalysisHistoryItem['subtitleSource'],
+      llmProvider: aJson?.llmProvider || tJson?.llmProvider,
+      llmModel: aJson?.llmModel || tJson?.llmModel,
+      hasArticle,
+      hasBilingual: hasBilingual || Boolean(tJson?.translation?.paragraphs?.length),
+      keyPointsCount: Array.isArray(mergedAnalysis?.keyPoints) ? mergedAnalysis.keyPoints.length : 0,
+      sizeBytes,
+      metrics: aJson?.metrics || tJson?.metrics
+    })
+  }
+
+  items.sort((a, b) => (b.analyzedAt || '').localeCompare(a.analyzedAt || ''))
+  return { articleRoot, totalBytes, items }
+}
+
+async function loadAnalysisHistoryItem(folderPath: string): Promise<{
+  result: AnalysisResult
+  articleContent: string
+}> {
+  const transcriptJsonPath = join(folderPath, 'transcript.json')
+  const analysisJsonPath = join(folderPath, 'analysis.json')
+  const analysisMdPath = join(folderPath, 'analysis.md')
+  const promptMdPath = join(folderPath, 'analysis.prompt.md')
+  const txtPath = join(folderPath, 'transcript.txt')
+  const readmePath = join(folderPath, 'README.md')
+
+  let tJson: any = null
+  let aJson: any = null
+  try { tJson = JSON.parse(await fs.readFile(transcriptJsonPath, 'utf8')) } catch {}
+  try { aJson = JSON.parse(await fs.readFile(analysisJsonPath, 'utf8')) } catch {}
+
+  const articleContent = await fs.readFile(analysisMdPath, 'utf8').catch(() => '')
+  const hasPrompt = await fs.access(promptMdPath).then(() => true).catch(() => false)
+  const hasReadme = await fs.access(readmePath).then(() => true).catch(() => false)
+  const hasAnalysisMd = Boolean(articleContent)
+
+  const segments: WhisperSegment[] = Array.isArray(tJson?.segments)
+    ? tJson.segments.map((s: any) => ({
+        start: Number(s.start || 0),
+        end: Number(s.end || 0),
+        text: String(s.text || '')
+      }))
+    : []
+
+  const fullText = String(tJson?.fullText || (await fs.readFile(txtPath, 'utf8').catch(() => '')))
+  const paragraphs = segments.length > 0 ? groupTranscriptParagraphs(segments) : undefined
+  const mergedAnalysis = aJson?.analysis || tJson?.analysis || {}
+
+  const result: AnalysisResult = {
+    id: `history-${basename(folderPath)}`,
+    title: String(aJson?.title || tJson?.title || basename(folderPath)),
+    url: String(tJson?.url || ''),
+    subtitleSource: (tJson?.subtitleSource || 'none') as AnalysisResult['subtitleSource'],
+    transcript: {
+      fullText,
+      segments,
+      language: String(tJson?.language || 'unknown'),
+      processingTime: Number(tJson?.processingTime || 0),
+      paragraphs,
+      translation: aJson?.translation || tJson?.translation
+    },
+    outputFiles: {
+      txt: txtPath,
+      json: transcriptJsonPath,
+      ...(hasReadme ? { readme: readmePath } : {}),
+      ...(hasAnalysisMd ? { analysisMd: analysisMdPath } : {}),
+      ...(hasPrompt ? { promptMd: promptMdPath } : {})
+    },
+    savePath: folderPath,
+    summary: mergedAnalysis.summary,
+    keyPoints: mergedAnalysis.keyPoints,
+    mindMap: mergedAnalysis.mindMap,
+    llmProvider: aJson?.llmProvider || tJson?.llmProvider,
+    llmModel: aJson?.llmModel || tJson?.llmModel,
+    analysisPreset: aJson?.analysisPreset || tJson?.analysisPreset,
+    classification: aJson?.classification || tJson?.classification,
+    metrics: aJson?.metrics || tJson?.metrics
+  }
+
+  return { result, articleContent }
+}
+
 // ===== IPC 处理器 =====
 
 export function setupAnalysisHandlers(mainWindow: BrowserWindow) {
@@ -1450,6 +1788,23 @@ export function setupAnalysisHandlers(mainWindow: BrowserWindow) {
 
   ipcMain.handle('check-analysis-deps', async () => {
     return checkWhisperDeps('large-v3')
+  })
+
+  ipcMain.handle('list-analysis-history', async (_event, savePath: string) => {
+    if (!savePath) return { articleRoot: '', totalBytes: 0, items: [] }
+    return listAnalysisHistory(savePath)
+  })
+
+  ipcMain.handle('load-analysis-history-item', async (_event, folderPath: string) => {
+    return loadAnalysisHistoryItem(folderPath)
+  })
+
+  ipcMain.handle('delete-analysis-history-item', async (_event, folderPath: string) => {
+    if (!folderPath || !folderPath.toLowerCase().includes('article')) {
+      throw new Error('仅允许删除 article 归档目录下的分析记录')
+    }
+    await fs.rm(folderPath, { recursive: true, force: true })
+    return true
   })
 
   ipcMain.handle('list-existing-transcripts', async (_event, folderPath: string) => {
@@ -1492,6 +1847,28 @@ export function setupAnalysisHandlers(mainWindow: BrowserWindow) {
       throw new Error(`无法读取文件: ${(e as Error).message}`)
     }
   })
+
+  ipcMain.handle('get-llm-providers-config', async () => {
+    return llmConfigStore.getPublicConfig()
+  })
+
+  ipcMain.handle('save-llm-provider-config', async (_event, patch: ProviderUpdatePatch) => {
+    return llmConfigStore.update(patch)
+  })
+
+  ipcMain.handle('scan-local-llm-models', async (_event, customBaseUrl?: string) => {
+    return scanLocalLlmModels(customBaseUrl)
+  })
+
+  ipcMain.handle(
+    'test-llm-provider',
+    async (
+      _event,
+      opts: { provider: LLMProvider; model?: string; apiKey?: string; apiBase?: string }
+    ) => {
+      return testLLMConnection(opts)
+    }
+  )
 
   ipcMain.handle('get-llm-settings', async () => {
     const provider = String(store.get('llm.provider') || 'deepseek') as LLMProvider

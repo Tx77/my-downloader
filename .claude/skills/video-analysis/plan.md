@@ -1,7 +1,7 @@
 ﻿# 视频内容分析工具 — 技术方案
 
-> **更新**: 2026-07-02
-> **当前阶段**: Phase 1 ✅ | Phase 2 ✅ | Phase 2.5 ✅ | Phase 3 ✅ | Phase 3.5 ✅ | Phase 3.6 ✅ | Phase 3.7 ✅ | Phase 4 📋
+> **更新**: 2026-11-28
+> **当前阶段**: Phase 1 ✅ | Phase 2 ✅ | Phase 2.5 ✅ | Phase 3 ✅ | Phase 3.5 ✅ | Phase 3.6 ✅ | Phase 3.7 ✅ | Phase 3.8 ✅ | Phase 4 📋
 
 ## 实现状态
 
@@ -14,7 +14,8 @@
 | Phase 3.5 | ASR + OCR 交叉验证 | ✅ 完成 |
 | Phase 3.6 | CLI 日志/进度优化 + 转录格式化 + 双语翻译 | ✅ 完成 |
 | Phase 3.7 | 模型默认 large-v3 / yt-dlp 更新入口 / 全语言原文 md / JS runtime 修复 | ✅ 完成 |
-| Phase 4 | whisper-server 常驻 / 批量 / 问答增强 | 📋 待实现 |
+| Phase 3.8 | Marathon HUD UI 升级 + 多模型加密配置/本机扫描 + 实时监控/费用总结 + 历史回溯管理 | ✅ 完成 |
+| Phase 4 | whisper-server 常驻 / large-v3-turbo / SenseVoice / 批量 / 问答增强 | 📋 待实现 |
 
 ---
 

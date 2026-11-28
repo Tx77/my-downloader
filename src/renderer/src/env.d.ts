@@ -18,7 +18,52 @@ interface SubtitleSegment {
   speakerSource?: 'detected' | 'manual' | 'ai' | 'unknown'
 }
 
-type LLMProvider = 'deepseek' | 'openai' | 'codex-cli'
+type LLMProvider =
+  | 'deepseek'
+  | 'openai'
+  | 'gemini'
+  | 'claude'
+  | 'glm'
+  | 'qwen'
+  | 'local'
+  | 'custom'
+  | 'codex-cli'
+
+interface ProviderPublicEntry {
+  id: LLMProvider
+  label: string
+  hasKey: boolean
+  keyPreview: string
+  fromEnv: boolean
+  baseUrl: string
+  defaultBaseUrl: string
+  model: string
+  defaultModel: string
+  models: string[]
+  requiresKey: boolean
+}
+
+interface ProvidersPublicConfig {
+  activeProvider: LLMProvider
+  isPackaged: boolean
+  providers: Record<LLMProvider, ProviderPublicEntry>
+}
+
+interface ProviderUpdatePatch {
+  activeProvider?: LLMProvider
+  providerId?: LLMProvider
+  apiKey?: string
+  clearApiKey?: boolean
+  baseUrl?: string
+  model?: string
+}
+
+interface LocalScannedModel {
+  id: string
+  label: string
+  source: string
+  baseUrl: string
+}
 type ContentAnalysisType = 'summary' | 'key-points' | 'mind-map'
 type AnalysisPreset = 'auto' | 'news' | 'knowledge' | 'opinion' | 'interview' | 'tutorial' | 'generic'
 
@@ -44,11 +89,48 @@ interface QAResponse {
   references: Array<{ startTime: number; endTime: number; text: string }>
 }
 
+interface AnalysisHistoryItem {
+  folderPath: string
+  folderName: string
+  title: string
+  url: string
+  analyzedAt: string
+  subtitleSource: 'external' | 'asr' | 'ocr' | 'none'
+  llmProvider?: string
+  llmModel?: string
+  hasArticle: boolean
+  hasBilingual: boolean
+  keyPointsCount: number
+  sizeBytes: number
+  metrics?: AnalysisRunMetrics
+}
+
 interface ExistingTranscriptCandidate {
   path: string
   name: string
   kind: 'transcript' | 'readme'
   recommended: boolean
+}
+
+interface StageTimingItem {
+  code: 'FETCH' | 'AUDIO' | 'ASR' | 'TRANSLATE' | 'LLM'
+  label: string
+  durationMs: number
+  skipped?: boolean
+}
+
+interface AnalysisRunMetrics {
+  totalDurationMs: number
+  stages: StageTimingItem[]
+  llmUsage: {
+    calls: number
+    inputTokens: number
+    outputTokens: number
+    cacheHitTokens: number
+    totalTokens: number
+    estimatedCost: number
+    currency: 'CNY' | 'USD' | 'FREE'
+  }
 }
 
 interface AnalysisResultPayload {
@@ -84,6 +166,7 @@ interface AnalysisResultPayload {
     secondaryTypes?: string[]
     recommendedPreset: string
   }
+  metrics?: AnalysisRunMetrics
   error?: string
 }
 
@@ -192,6 +275,16 @@ declare global {
       }) => Promise<AnalysisResultPayload>
 
       listExistingTranscripts: (folderPath: string) => Promise<ExistingTranscriptCandidate[]>
+      listAnalysisHistory: (savePath: string) => Promise<{
+        articleRoot: string
+        totalBytes: number
+        items: AnalysisHistoryItem[]
+      }>
+      loadAnalysisHistoryItem: (folderPath: string) => Promise<{
+        result: AnalysisResultPayload
+        articleContent: string
+      }>
+      deleteAnalysisHistoryItem: (folderPath: string) => Promise<boolean>
       analyzeExistingFolder: (request: {
         id: string
         folderPath: string
@@ -219,6 +312,18 @@ declare global {
         apiKey?: string
         saveApiKey?: boolean
       }) => Promise<boolean>
+      getLlmProvidersConfig: () => Promise<ProvidersPublicConfig>
+      saveLlmProviderConfig: (patch: ProviderUpdatePatch) => Promise<ProvidersPublicConfig>
+      scanLocalLlmModels: (customBaseUrl?: string) => Promise<{
+        models: LocalScannedModel[]
+        scannedSources: string[]
+      }>
+      testLlmProvider: (opts: {
+        provider: LLMProvider
+        model?: string
+        apiKey?: string
+        apiBase?: string
+      }) => Promise<{ ok: boolean; latencyMs: number; message: string }>
       askQuestion: (
         analysisId: string,
         question: string,

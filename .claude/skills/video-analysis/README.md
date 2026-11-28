@@ -25,14 +25,15 @@ Capabilities:
 
 ### Phase 2 — LLM Deep Analysis ✅
 
-- `src/main/modules/content-analyzer.ts` — prompts, provider calls, article generation, content classification
-- `src/main/modules/analysis-pipeline.ts` — URL pipeline + existing-folder pipeline
+- `src/main/modules/llm-config.ts` — encrypted multi-provider config (`safeStorage`), universal local model scanner (Ollama `:11434` / llama.cpp `:8080` / LM Studio `:1234` / vLLM `:8000` / custom), cost estimator, dev-only `.env` fallback
+- `src/main/modules/content-analyzer.ts` — prompts, multi-provider calls (OpenAI-compatible + native Anthropic), token usage tracking, article generation, content classification
+- `src/main/modules/analysis-pipeline.ts` — URL pipeline + existing-folder pipeline + stage timing metrics + history archive scan/load/delete
 - `src/main/prompts/` — 6 套分析预设 (news/knowledge/opinion/interview/tutorial/generic)
 - `src/main/prompts/common.ts` — 公共规则 + 动态字数函数 (600-8000字)
 - `src/main/prompts/classification.ts` — Stage 0 内容分类 prompt
 - `src/main/prompts/index.ts` — prompt builder (buildChunkNotesPrompt / buildArticlePrompt)
 
-Providers: DeepSeek (default), OpenAI-compatible, Codex CLI
+Providers: DeepSeek (`deepseek-v4-flash` default / `deepseek-v4-pro` / `deepseek-chat` / `deepseek-reasoner`), OpenAI, Gemini, Claude, GLM, Qwen, Local (auto-scanned), Custom API, Codex CLI
 
 Analysis pipeline:
 1. **Stage 0** — Content classification: title+URL+前6000字符 → 判别类型 (置信度 ≥0.65)
@@ -74,12 +75,12 @@ Existing folder analysis:
 - Error banner has copy button → one-click copy to clipboard
 - Stage label `下载` (generic) not `下载视频` — messages disambiguate subtitle vs video download
 
-### GUI Features
-- Analysis process logs stream to left panel CLI
-- Unified tabs: 分析文章 / 摘要 / 要点 / 思维导图 / 转录文本
-- Single scrollbar content area
-- Markdown rendering for articles
-- Compact completion banner with collapsible file paths
+### GUI Features (Phase 3.8 Marathon HUD)
+- Frameless Marathon HUD console with bundled local `Barlow Condensed` + `JetBrains Mono` + `Noto Sans SC` fonts
+- Connected 5-stage pipeline track + live Pipeline Telemetry Monitor during execution (granular LLM sub-steps + live log stream)
+- Post-analysis Run Summary Strip: total duration, per-stage timings, LLM token usage & estimated cost
+- Built-in Analysis History Archive (`[历史 N]` / `[要点 M]`): scans `{savePath}/article/*`, shows disk usage, instant zero-token reload, open folder, and 2-click delete
+- Unified tabs: 01 文章 / 02 摘要 / 03 要点 / 04 导图 / 05 转录 (chapter banners + stacked olive bilingual translation blocks)
 
 
 ### Phase 3 — OCR 硬字幕提取 ✅

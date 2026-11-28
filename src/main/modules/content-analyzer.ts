@@ -1,6 +1,4 @@
 import { spawn, type ChildProcess } from 'child_process'
-import { readFile } from 'fs/promises'
-import { join } from 'path'
 import {
   getPreset,
   buildChunkNotesPrompt,
@@ -8,8 +6,14 @@ import {
   buildClassificationPrompt,
   formatWordCountGuidance
 } from '../prompts'
+import {
+  llmConfigStore,
+  LLM_PROVIDER_PRESETS,
+  normalizeChatEndpoint,
+  type LLMProvider
+} from './llm-config'
 
-export type LLMProvider = 'deepseek' | 'openai' | 'codex-cli'
+export type { LLMProvider }
 export type AnalysisType = 'summary' | 'key-points' | 'mind-map'
 export type AnalysisPreset = 'auto' | 'news' | 'knowledge' | 'opinion' | 'interview' | 'tutorial' | 'generic'
 
@@ -36,6 +40,13 @@ export interface TranscriptSegment {
   text: string
 }
 
+export interface LLMUsageAccumulator {
+  calls: number
+  inputTokens: number
+  outputTokens: number
+  cacheHitTokens: number
+}
+
 export interface AnalyzerOptions {
   provider?: LLMProvider
   model?: string
@@ -44,6 +55,7 @@ export interface AnalyzerOptions {
   language?: string
   processSet?: Set<ChildProcess>
   onProgress?: (message: string) => void
+  usage?: LLMUsageAccumulator
 }
 
 export interface SummaryResult {
@@ -82,59 +94,7 @@ export interface QAResponse {
 }
 
 const MAX_CHARS_PER_REQUEST = 8000
-
-const PROVIDERS: Record<Exclude<LLMProvider, 'codex-cli'>, {
-  endpoint: string
-  defaultModel: string
-  envKey: string
-}> = {
-  deepseek: {
-    endpoint: 'https://api.deepseek.com/v1/chat/completions',
-    defaultModel: 'deepseek-chat',
-    envKey: 'DEEPSEEK_API_KEY'
-  },
-  openai: {
-    endpoint: 'https://api.openai.com/v1/chat/completions',
-    defaultModel: 'gpt-5.5',
-    envKey: 'OPENAI_API_KEY'
-  }
-}
-
-const CODEX_DEFAULT_MODEL = 'gpt-5.5'
-
-let envCache: Record<string, string> | null = null
-
-async function loadProjectEnv(): Promise<Record<string, string>> {
-  if (envCache) return envCache
-
-  const env: Record<string, string> = {}
-  try {
-    const raw = await readFile(join(process.cwd(), '.env'), 'utf8')
-    for (const line of raw.split(/\r?\n/)) {
-      const trimmed = line.trim()
-      if (!trimmed || trimmed.startsWith('#')) continue
-
-      const eq = trimmed.indexOf('=')
-      if (eq < 0) continue
-
-      const key = trimmed.slice(0, eq).trim()
-      let value = trimmed.slice(eq + 1).trim()
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-        value = value.slice(1, -1)
-      }
-      env[key] = value
-    }
-  } catch {}
-
-  envCache = env
-  return env
-}
-
-async function resolveApiKey(options: AnalyzerOptions, provider: Exclude<LLMProvider, 'codex-cli'>): Promise<string> {
-  if (options.apiKey?.trim()) return options.apiKey.trim()
-  const env = await loadProjectEnv()
-  return env[PROVIDERS[provider].envKey] || ''
-}
+const CODEX_DEFAULT_MODEL = 'gpt-5'
 
 export async function callLLM(
   systemPrompt: string,
@@ -147,52 +107,136 @@ export async function callLLM(
     return callCodexCli(systemPrompt, userPrompt, options)
   }
 
-  const config = PROVIDERS[provider]
-  const apiKey = await resolveApiKey(options, provider)
-  if (!apiKey) {
-    throw new Error(`${provider} API key missing. Add ${config.envKey} to .env or enter it in LLM settings.`)
+  const meta = LLM_PROVIDER_PRESETS[provider] || LLM_PROVIDER_PRESETS.deepseek
+  const resolved = llmConfigStore.resolveRuntimeCredentials(provider, {
+    apiKey: options.apiKey,
+    apiBase: options.apiBase,
+    model: options.model
+  })
+
+  if (meta.requiresKey && !resolved.apiKey) {
+    throw new Error(
+      `${meta.label} 尚未配置 API Key，请在「MODEL STRATEGY → 配置」中填写并保存。`
+    )
+  }
+  if (!resolved.baseUrl) {
+    throw new Error(`${meta.label} 尚未配置 Base URL，请检查模型策略设置。`)
+  }
+  if (!resolved.model) {
+    throw new Error(`${meta.label} 尚未选择或填写模型名称。`)
   }
 
-  const endpoint = options.apiBase || config.endpoint
+  const isAnthropicNative =
+    provider === 'claude' && resolved.baseUrl.toLowerCase().includes('api.anthropic.com')
+  const endpoint = normalizeChatEndpoint(resolved.baseUrl, isAnthropicNative)
+
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 120_000) // 120s timeout
+  const timeoutId = setTimeout(() => controller.abort(), 120_000)
 
   let response: Response
   try {
-    response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        'content-type': 'application/json'
-      },
-      body: JSON.stringify({
-        model: options.model || config.defaultModel,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt }
-        ],
-        temperature: 0.2,
-        max_tokens: maxTokens
-      }),
-      signal: controller.signal
-    })
+    if (isAnthropicNative) {
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'x-api-key': resolved.apiKey,
+          'anthropic-version': '2023-06-01',
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify({
+          model: resolved.model,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }],
+          temperature: 0.2,
+          max_tokens: maxTokens
+        }),
+        signal: controller.signal
+      })
+    } else {
+      const headers: Record<string, string> = { 'content-type': 'application/json' }
+      if (resolved.apiKey) {
+        headers.authorization = `Bearer ${resolved.apiKey}`
+      }
+      response = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model: resolved.model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          temperature: 0.2,
+          max_tokens: maxTokens
+        }),
+        signal: controller.signal
+      })
+    }
   } catch (err) {
     clearTimeout(timeoutId)
     const msg = (err as Error).message || String(err)
     if (msg.includes('abort')) {
-      throw new Error(`LLM API timeout (120s) calling ${endpoint}. DeepSeek may be slow or unreachable.`)
+      throw new Error(`LLM API 超时 (120s): ${endpoint}`)
     }
-    throw new Error(`LLM API network error calling ${endpoint}: ${msg}`)
+    throw new Error(`LLM API 网络错误 (${endpoint}): ${msg}`)
   }
   clearTimeout(timeoutId)
 
   if (!response.ok) {
     const text = await response.text().catch(() => '')
-    throw new Error(`LLM API failed (${response.status}): ${text.slice(0, 300)}`)
+    throw new Error(`LLM API 失败 (${response.status}): ${text.slice(0, 300)}`)
   }
 
-  const json = await response.json() as any
+  const json = (await response.json()) as any
+  if (options.usage) {
+    options.usage.calls += 1
+    if (isAnthropicNative && json.usage) {
+      options.usage.inputTokens += Number(json.usage.input_tokens || 0)
+      options.usage.outputTokens += Number(json.usage.output_tokens || 0)
+    } else if (json.usage) {
+      options.usage.inputTokens += Number(json.usage.prompt_tokens || json.usage.input_tokens || 0)
+      options.usage.outputTokens += Number(
+        json.usage.completion_tokens || json.usage.output_tokens || 0
+      )
+      options.usage.cacheHitTokens += Number(
+        json.usage.prompt_cache_hit_tokens ||
+          json.usage.prompt_tokens_details?.cached_tokens ||
+          0
+      )
+    }
+  }
+  if (isAnthropicNative) {
+    const blocks = Array.isArray(json.content) ? json.content : []
+    return blocks
+      .filter((b: any) => b?.type === 'text')
+      .map((b: any) => String(b.text || ''))
+      .join('\n')
+      .trim()
+  }
   return String(json.choices?.[0]?.message?.content || '').trim()
+}
+
+export async function testLLMConnection(options: {
+  provider: LLMProvider
+  model?: string
+  apiKey?: string
+  apiBase?: string
+}): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  const start = Date.now()
+  try {
+    const reply = await callLLM('Reply with OK.', 'ping', options, 16)
+    return {
+      ok: true,
+      latencyMs: Date.now() - start,
+      message: reply ? `连接成功 (${Date.now() - start}ms)` : `连接成功 (${Date.now() - start}ms)`
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Date.now() - start,
+      message: (err as Error).message || String(err)
+    }
+  }
 }
 
 function callCodexCli(systemPrompt: string, userPrompt: string, options: AnalyzerOptions): Promise<string> {
@@ -309,11 +353,11 @@ export function extractJson<T>(text: string, fallback: T): T {
 
 export function getDefaultModel(provider: LLMProvider): string {
   if (provider === 'codex-cli') return CODEX_DEFAULT_MODEL
-  return PROVIDERS[provider].defaultModel
+  return LLM_PROVIDER_PRESETS[provider]?.defaultModel || 'deepseek-chat'
 }
 
 export async function generateSummary(text: string, options: AnalyzerOptions = {}): Promise<SummaryResult> {
-  options.onProgress?.('Generating summary...')
+  options.onProgress?.('摘要生成: 正在提炼核心摘要...')
   const chunks = chunkText(text)
 
   const systemPrompt = [
@@ -325,7 +369,7 @@ export async function generateSummary(text: string, options: AnalyzerOptions = {
 
   const partials: string[] = []
   for (let i = 0; i < chunks.length; i++) {
-    options.onProgress?.(`Generating summary ${i + 1}/${chunks.length}...`)
+    options.onProgress?.(`摘要生成: 正在处理分块 ${i + 1}/${chunks.length}...`)
     partials.push(await callLLM(systemPrompt, `Transcript chunk:\n${chunks[i]}`, options))
   }
 

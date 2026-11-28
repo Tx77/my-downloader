@@ -108,6 +108,9 @@ const api = {
   // ===== 视频分析 API (新增) =====
   startAnalysis: (request) => ipcRenderer.invoke('start-analysis', request),
   listExistingTranscripts: (folderPath: string) => ipcRenderer.invoke('list-existing-transcripts', folderPath),
+  listAnalysisHistory: (savePath: string) => ipcRenderer.invoke('list-analysis-history', savePath),
+  loadAnalysisHistoryItem: (folderPath: string) => ipcRenderer.invoke('load-analysis-history-item', folderPath),
+  deleteAnalysisHistoryItem: (folderPath: string) => ipcRenderer.invoke('delete-analysis-history-item', folderPath),
   analyzeExistingFolder: (request: any) => ipcRenderer.invoke('analyze-existing-folder', request),
   cancelAnalysis: (id: string) => ipcRenderer.invoke('cancel-analysis', id),
   readAnalysisFile: (filePath: string) => ipcRenderer.invoke('read-analysis-file', filePath),
@@ -116,6 +119,11 @@ const api = {
     ipcRenderer.invoke('ask-question', { analysisId, question, ...(options || {}) }),
   getLlmSettings: () => ipcRenderer.invoke('get-llm-settings'),
   saveLlmSettings: (settings: any) => ipcRenderer.invoke('save-llm-settings', settings),
+  getLlmProvidersConfig: () => ipcRenderer.invoke('get-llm-providers-config'),
+  saveLlmProviderConfig: (patch: any) => ipcRenderer.invoke('save-llm-provider-config', patch),
+  scanLocalLlmModels: (customBaseUrl?: string) =>
+    ipcRenderer.invoke('scan-local-llm-models', customBaseUrl),
+  testLlmProvider: (opts: any) => ipcRenderer.invoke('test-llm-provider', opts),
 
   updateYtdlp: () => ipcRenderer.invoke('update-ytdlp'),
   restartApp: () => ipcRenderer.invoke('restart-app'),

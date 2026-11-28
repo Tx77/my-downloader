@@ -27,17 +27,19 @@ Quick handoff for agents working in `D:\Code\my-downloader`. **Read this before 
 | `src/main/modules/audio-extractor.ts` | ffmpeg audio → 16kHz WAV | Stable |
 | `src/main/modules/transcriber.ts` | whisper.cpp ASR (Vulkan GPU, large-v3 + medium) | Stable |
 | `src/main/modules/ocr-extractor.ts` | [NEW] OCR (RapidOCR + DirectML, batch JSON protocol) | Phase 3 |
-| `src/main/modules/content-analyzer.ts` | LLM prompts, provider calls, article gen | Phase 2 core |
-| `src/main/modules/analysis-pipeline.ts` | Pipeline orchestration (URL + existing-text + OCR) | Phase 2+3 |
+| `src/main/modules/llm-config.ts` | [NEW] Multi-provider encrypted LLM config (`safeStorage`), universal local model scanner, cost estimator | Phase 3.8 |
+| `src/main/modules/content-analyzer.ts` | LLM prompts, multi-provider calls, token usage tracking, article gen | Phase 2+3.8 |
+| `src/main/modules/analysis-pipeline.ts` | Pipeline orchestration (URL + existing-text + OCR + history archive + metrics) | Phase 2+3.8 |
 
 ### Renderer
 
 | File | Purpose |
 | --- | --- |
-| `src/renderer/src/App.tsx` | Main layout: left panel (download + CLI logs), right panel (tabs) |
+| `src/renderer/src/App.tsx` | Marathon HUD frameless console (Downloads / Analysis / Interview / Config) |
 | `src/renderer/src/env.d.ts` | **Renderer types. Add new API types HERE, not preload.** |
 | `src/preload/index.ts` | contextBridge implementation |
-| `src/renderer/src/components/VideoAnalysisPanel/` | URL analysis + folder analysis + LLM settings + strategy select |
+| `src/renderer/src/components/MarathonHud/` | Frameless titlebar, vector tactical switches, SVG blueprint GridJoints |
+| `src/renderer/src/components/VideoAnalysisPanel/` | Connected 5-stage pipeline, multi-provider strategy drawer, live monitor, history archive |
 | `src/renderer/src/components/AnalysisResultCard/` | Summary/KeyPoints/MindMap renderers |
 
 ### Resources
