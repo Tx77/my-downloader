@@ -1,8 +1,22 @@
 import { useState } from 'react'
-import { Key, ChevronRight, QrCode, Copy, LogOut, Eye, EyeOff } from 'lucide-react'
+import { Key, ChevronRight, QrCode, Copy, LogOut, Eye, EyeOff, ShieldCheck } from 'lucide-react'
 
-export const CookieManager = ({ sessData, setSessData, handleLogin, showToastMsg }: any) => {
-  const [showCookie, setShowCookie] = useState(false)
+interface CookieManagerProps {
+  sessData: string
+  setSessData: (v: string) => void
+  handleLogin: () => void
+  showToastMsg: (msg: string, type?: 'success' | 'error') => void
+  defaultExpanded?: boolean
+}
+
+export const CookieManager = ({
+  sessData,
+  setSessData,
+  handleLogin,
+  showToastMsg,
+  defaultExpanded = false
+}: CookieManagerProps) => {
+  const [showCookie, setShowCookie] = useState(defaultExpanded)
   const [showPassword, setShowPassword] = useState(false)
 
   const handleLogout = () => {
@@ -19,96 +33,55 @@ export const CookieManager = ({ sessData, setSessData, handleLogin, showToastMsg
   }
 
   return (
-    <div style={{ marginTop: '12px', background: '#222', padding: '10px', borderRadius: '6px' }}>
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          cursor: 'pointer'
-        }}
-        onClick={() => setShowCookie(!showCookie)}
-      >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '13px',
-            fontWeight: '500',
-            color: sessData ? '#1db954' : '#b3b3b3'
-          }}
-        >
-          <Key size={14} />
-          <span>{sessData ? '大会员已授权 (Premium Active)' : '大会员授权 (推荐)'}</span>
+    <div className={`cookie-card ${sessData ? 'active' : ''}`}>
+      <div className="cookie-header" onClick={() => setShowCookie(!showCookie)}>
+        <div className="cookie-status">
+          {sessData ? (
+            <ShieldCheck size={15} className="cookie-icon active" />
+          ) : (
+            <Key size={15} className="cookie-icon" />
+          )}
+          <span className="cookie-title">
+            {sessData ? 'B站大会员已授权' : 'B站大会员授权 (Cookie)'}
+          </span>
+          <span className={`hud-pill ${sessData ? 'accent' : ''}`}>
+            {sessData ? 'ACTIVE' : 'OPTIONAL'}
+          </span>
         </div>
         <ChevronRight
           size={14}
-          style={{
-            transform: showCookie ? 'rotate(90deg)' : 'none',
-            transition: 'all 0.2s',
-            color: '#666'
-          }}
+          className="cookie-chevron"
+          style={{ transform: showCookie ? 'rotate(90deg)' : 'none' }}
         />
       </div>
 
       {showCookie && (
-        <div style={{ marginTop: '10px', animation: 'slideUp 0.2s' }}>
+        <div className="cookie-body">
           {!sessData ? (
-            <button
-              onClick={handleLogin}
-              style={{
-                width: '100%',
-                background: '#FB7299',
-                color: 'white',
-                border: 'none',
-                padding: '8px',
-                borderRadius: '4px',
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                fontSize: '13px',
-                fontWeight: 'bold',
-                marginBottom: '10px'
-              }}
-            >
-              <QrCode size={16} />
-              <span>扫码一键获取 Cookie</span>
+            <button type="button" onClick={handleLogin} className="cookie-qr-btn">
+              <QrCode size={15} />
+              <span>扫码一键获取 B站 Cookie</span>
             </button>
           ) : (
-            <div style={{ marginBottom: '10px', display: 'flex', gap: '10px' }}>
-              <div
-                style={{
-                  flex: 1,
-                  background: '#1a1a1a',
-                  padding: '8px',
-                  fontSize: '12px',
-                  color: '#888',
-                  borderRadius: '4px',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                {sessData.substring(0, 40)}...
+            <div className="cookie-active-row">
+              <div className="cookie-token-preview mono">
+                {sessData.substring(0, 44)}...
               </div>
-              <button onClick={copyCookie} className="icon-btn-small" title="复制">
+              <button type="button" onClick={copyCookie} className="hud-icon-btn" title="复制 Cookie">
                 <Copy size={14} />
               </button>
-              <button onClick={handleLogout} className="icon-btn-small" title="退出">
+              <button type="button" onClick={handleLogout} className="hud-icon-btn danger" title="清除 Cookie">
                 <LogOut size={14} />
               </button>
             </div>
           )}
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative' }}>
-            <span style={{ fontSize: '10px', color: '#555', whiteSpace: 'nowrap' }}>手动粘贴:</span>
-            <div style={{ position: 'relative', width: '100%' }}>
+          <div className="cookie-manual-row">
+            <span className="hud-label">MANUAL</span>
+            <div className="cookie-input-wrap">
               <input
                 type={showPassword ? 'text' : 'password'}
-                className="styled-input"
+                className="styled-input cookie-input"
                 placeholder="SESSDATA=..."
                 value={sessData}
                 onChange={(e) => {
@@ -116,22 +89,15 @@ export const CookieManager = ({ sessData, setSessData, handleLogin, showToastMsg
                   // @ts-ignore
                   window.electron.setCookie(e.target.value)
                 }}
-                style={{ fontSize: '12px', padding: '8px 35px 8px 8px', width: '100%' }}
               />
-              <div
+              <button
+                type="button"
+                className="cookie-eye-btn"
                 onClick={() => setShowPassword(!showPassword)}
-                style={{
-                  position: 'absolute',
-                  right: '8px',
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  cursor: 'pointer',
-                  color: '#888',
-                  padding: '4px'
-                }}
+                title={showPassword ? '隐藏' : '显示'}
               >
                 {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-              </div>
+              </button>
             </div>
           </div>
         </div>

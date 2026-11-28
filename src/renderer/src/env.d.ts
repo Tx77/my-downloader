@@ -252,6 +252,13 @@ declare global {
       updateYtdlp: () => Promise<{ success: boolean; version?: string; message: string }>
       restartApp: () => Promise<boolean | void>
       onYtdlpUpdateProgress: (callback: (data: { text: string }) => void) => void
+
+      // 无边框窗口控制
+      windowMinimize: () => Promise<void>
+      windowToggleMaximize: () => Promise<boolean>
+      windowClose: () => Promise<void>
+      windowIsMaximized: () => Promise<boolean>
+      onWindowMaximizedChange: (callback: (isMaximized: boolean) => void) => () => void
     }
   }
 }

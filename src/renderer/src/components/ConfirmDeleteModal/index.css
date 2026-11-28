@@ -1,165 +1,72 @@
-/* src/components/DeleteModal.css */
-/* 复用部分 ConfirmModal 的遮罩样式，确保统一 */
-.delete-modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background-color: rgba(0, 0, 0, 0.8);
-  backdrop-filter: blur(5px);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 2000;
-  animation: fadeIn 0.2s ease-out;
+/* Marathon HUD — Confirm Delete Modal */
+.modal-content.delete-modal {
+  width: 500px;
+  max-width: 92vw;
+  gap: 14px;
+  overflow: hidden;
+  border-top: 2.5px solid var(--primary);
+  transition: border-top-color 0.16s ease;
 }
 
-.delete-modal-content {
-  background-color: var(--bg-panel);
-  padding: 24px;
-  border-radius: 12px;
-  width: 400px;
-  max-width: 90%;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
-  border: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-  animation: scaleUp 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+.modal-content.delete-modal.is-danger {
+  border-top-color: var(--error);
 }
 
 .delete-header {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text-main);
-}
-
-.delete-body {
-  font-size: 14px;
-  color: var(--text-sub);
-  line-height: 1.5;
-}
-
-/* --- 自定义复选框样式 --- */
-.checkbox-label {
   display: flex;
-  align-items: center;
-  cursor: pointer;
-  user-select: none;
-  background-color: var(--bg-dark);
-  padding: 12px;
-  border-radius: 6px;
-  border: 1px solid var(--border);
-  transition: all 0.2s;
-}
-
-.checkbox-label:hover {
-  border-color: #555;
-  background-color: var(--bg-hover);
-}
-
-/* 隐藏原生 checkbox */
-.checkbox-label input[type='checkbox'] {
-  display: none;
-}
-
-/* 自定义方框 */
-.custom-checkbox {
-  width: 18px;
-  height: 18px;
-  border: 2px solid var(--text-sub);
-  border-radius: 4px;
-  margin-right: 12px;
-  position: relative;
-  transition: all 0.2s;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* 选中状态 */
-.checkbox-label input:checked + .custom-checkbox {
-  background-color: var(--primary);
-  border-color: var(--primary);
-}
-
-/* 勾选图标 (用 CSS 画个钩) */
-.checkbox-label input:checked + .custom-checkbox::after {
-  content: '';
-  width: 5px;
-  height: 9px;
-  border: solid black;
-  border-width: 0 2px 2px 0;
-  transform: rotate(45deg) translateY(-1px);
-}
-
-.checkbox-text {
-  color: var(--text-main);
-  font-size: 13px;
-}
-
-/* 底部按钮 */
-.delete-actions {
-  display: flex;
-  justify-content: flex-end;
+  align-items: flex-start;
+  justify-content: space-between;
   gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
 }
 
-.delete-btn {
-  padding: 8px 20px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  border: none;
-  transition: all 0.2s;
+.delete-header-left {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
-.delete-btn.cancel {
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--text-main);
-}
-.delete-btn.cancel:hover {
-  background-color: var(--bg-hover);
-}
-
-/* 确认删除按钮 - 使用红色警示，或者保持主题绿，这里我们用红色更符合语义，但保持深色风格 */
-.delete-btn.confirm {
-  background-color: var(--error); /* 红色警示 */
-  color: white;
-}
-.delete-btn.confirm:hover {
-  opacity: 0.9;
-  box-shadow: 0 4px 12px rgba(233, 20, 41, 0.3);
+.delete-title {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1.08;
+  color: var(--bone);
+  margin: 0;
+  transition: color 0.15s ease;
 }
 
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes scaleUp {
-  from {
-    transform: scale(0.95);
-    opacity: 0;
-  }
-  to {
-    transform: scale(1);
-    opacity: 1;
-  }
+.delete-title.danger {
+  color: var(--error);
 }
 
-/* --- 删除方式选择（单选，复用了 ConfirmModal 的全局 radio 样式） --- */
+.delete-target {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-sub);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 2px;
+}
+
+.delete-info-strip {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--primary);
+  background: var(--primary-10);
+  border: 1px solid var(--primary-border);
+  padding: 6px 10px;
+}
+
 .delete-mode-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: 7px;
 }
 
 .delete-mode-item {
@@ -168,28 +75,58 @@
   gap: 10px;
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 8px;
   background-color: var(--bg-dark);
   cursor: pointer;
-  transition: all 0.15s;
+  transition: border-color 0.14s, background-color 0.14s;
 }
 
 .delete-mode-item:hover {
-  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  background-color: var(--bg-card);
 }
 
 .delete-mode-item.selected {
-  border-color: var(--primary);
-  background-color: var(--primary-20);
+  border-color: var(--primary-border);
+  background-color: var(--primary-10);
 }
 
 .delete-mode-item.danger.selected {
+  border-color: var(--error-border);
+  background-color: var(--error-bg);
+}
+
+.delete-mode-item input[type='radio'] {
+  display: none;
+}
+
+.delete-radio-box {
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8px;
+  line-height: 1;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.delete-mode-item.selected .delete-radio-box {
+  border-color: var(--primary);
+}
+
+.delete-radio-box.danger {
+  color: var(--error);
+}
+
+.delete-mode-item.danger.selected .delete-radio-box.danger {
   border-color: var(--error);
-  background-color: rgba(233, 20, 41, 0.15);
 }
 
 .delete-mode-icon {
   display: flex;
+  align-items: center;
   flex-shrink: 0;
 }
 
@@ -200,18 +137,39 @@
   min-width: 0;
 }
 
-.delete-mode-text b {
+.delete-mode-label {
   font-size: 13px;
   font-weight: 600;
-  color: var(--text-main);
-}
-
-.delete-mode-item.danger .delete-mode-text b {
-  color: var(--error);
+  color: var(--bone);
 }
 
 .delete-mode-hint {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-sub);
 }
 
+.delete-warning-bar {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 7px 10px;
+  background: var(--bg-dark);
+  border: 1px solid var(--border);
+  border-left: 2.5px solid var(--border-strong);
+  color: var(--text-sub);
+}
+
+.delete-warning-bar.danger {
+  background: var(--error-bg);
+  border-color: var(--error-border);
+  border-left-color: var(--error);
+  color: var(--error);
+}
+
+.modal-btn.confirm.danger-btn {
+  background-color: var(--error);
+  color: #ffffff;
+}
+
+.modal-btn.confirm.danger-btn:hover:not(:disabled) {
+  background-color: #ee6a62;
+}

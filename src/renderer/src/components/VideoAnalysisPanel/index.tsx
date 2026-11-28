@@ -1,36 +1,71 @@
 import { useState, useEffect, useRef, JSX } from 'react'
 import {
-  Play, Square, AlertCircle, Activity, FolderOpen, Copy, CheckCircle2,
-  Clock, Settings, FileText, ChevronDown, ChevronRight, ExternalLink
+  Play,
+  Square,
+  AlertCircle,
+  Activity,
+  FolderOpen,
+  Copy,
+  CheckCircle2,
+  Clock,
+  Settings,
+  FileText,
+  ChevronDown,
+  ChevronRight,
+  ExternalLink
 } from 'lucide-react'
 import {
   SummaryContent,
   KeyPointsContent,
   MindMapContent,
+  formatSeconds,
   type KeyPoint,
   type MindMapNode,
   type SummaryResult
 } from '../AnalysisResultCard'
+import { CustomSelect } from '../CustomSelect'
 import './index.css'
 
 interface AnalysisProgress {
-  id: string; stage: string; percent: number; overallPercent: number
-  message: string; elapsed: number
+  id: string
+  stage: string
+  percent: number
+  overallPercent: number
+  message: string
+  elapsed: number
 }
 
 interface WhisperSegment {
-  start: number; end: number; text: string
+  start: number
+  end: number
+  text: string
 }
 
 interface AnalysisResult {
-  id: string; title: string; url: string
+  id: string
+  title: string
+  url: string
   subtitleSource: 'external' | 'asr' | 'ocr' | 'none'
   transcript: {
-    fullText: string; segments: WhisperSegment[]; language: string; processingTime: number
+    fullText: string
+    segments: WhisperSegment[]
+    language: string
+    processingTime: number
     paragraphs?: { startMs: number; endMs: number; text: string }[]
-    translation?: { targetLanguage: string; paragraphs: string[]; processingTimeMs: number; error?: string }
+    translation?: {
+      targetLanguage: string
+      paragraphs: string[]
+      processingTimeMs: number
+      error?: string
+    }
   }
-  outputFiles: { txt: string; json: string; readme?: string; analysisMd?: string; promptMd?: string }
+  outputFiles: {
+    txt: string
+    json: string
+    readme?: string
+    analysisMd?: string
+    promptMd?: string
+  }
   savePath: string
   summary?: SummaryResult
   keyPoints?: KeyPoint[]
@@ -38,13 +73,26 @@ interface AnalysisResult {
   llmProvider?: LLMProvider
   llmModel?: string
   analysisPreset?: AnalysisPreset
-  classification?: { type: string; confidence: number; reason: string; secondaryTypes?: string[]; recommendedPreset: string }
+  classification?: {
+    type: string
+    confidence: number
+    reason: string
+    secondaryTypes?: string[]
+    recommendedPreset: string
+  }
   error?: string
 }
 
 type LLMProvider = 'deepseek' | 'openai' | 'codex-cli'
 type ContentAnalysisType = 'summary' | 'key-points' | 'mind-map'
-type AnalysisPreset = 'auto' | 'news' | 'knowledge' | 'opinion' | 'interview' | 'tutorial' | 'generic'
+type AnalysisPreset =
+  | 'auto'
+  | 'news'
+  | 'knowledge'
+  | 'opinion'
+  | 'interview'
+  | 'tutorial'
+  | 'generic'
 
 interface ExistingTranscriptCandidate {
   path: string
@@ -54,33 +102,75 @@ interface ExistingTranscriptCandidate {
 }
 
 interface DepsStatus {
-  whisperAvailable: boolean; modelAvailable: boolean; modelPath: string
+  whisperAvailable: boolean
+  modelAvailable: boolean
+  modelPath: string
 }
 
 interface Props {
   savePath: string
   sessData: string
+  incomingUrl?: { url: string; ts: number } | null
   onLog?: (message: string) => void
 }
 
-const STAGES = ['fetching-info', 'downloading', 'extracting-audio', 'transcribing', 'translating', 'cross-validating', 'analyzing', 'done'] as const
 const STAGE_LABELS: Record<string, string> = {
   'checking-deps': '检查依赖',
   'fetching-info': '获取信息',
-  'downloading': '下载',
+  downloading: '下载媒体',
   'extracting-audio': '提取音频',
-  'transcribing': '语音识别',
-  'translating': '翻译',
-  'cross-validating': 'ASR+OCR 校验',
-  'analyzing': 'AI 内容分析',
-  'done': '完成'
+  transcribing: '语音识别',
+  translating: '双语翻译',
+  'cross-validating': 'OCR 校验',
+  analyzing: 'AI 深度分析',
+  done: '完成'
 }
+
+/** 5-Stage Macro Pipeline Bar (Scheme B) */
+const PIPELINE_MACRO = [
+  { num: '01', code: 'FETCH', label: '获取信息', stages: ['checking-deps', 'fetching-info'] },
+  { num: '02', code: 'MEDIA', label: '下载提取', stages: ['downloading', 'extracting-audio'] },
+  { num: '03', code: 'ASR', label: '语音识别', stages: ['transcribing'] },
+  { num: '04', code: 'TRANS', label: '翻译校验', stages: ['translating', 'cross-validating'] },
+  { num: '05', code: 'LLM', label: 'AI 分析', stages: ['analyzing', 'done'] }
+] as const
+
+const STRATEGY_OPTIONS = [
+  { value: 'asr-only', label: 'ASR 转录' },
+  { value: 'ocr', label: 'ASR+OCR 校验' }
+]
+
+const MODEL_OPTIONS = [
+  { value: 'large-v3', label: 'large-v3 (~3GB)' },
+  { value: 'medium', label: 'medium (~1.5GB)' }
+]
+
+const LANGUAGE_OPTIONS = [
+  { value: 'auto', label: '自动识别' },
+  { value: 'zh', label: '中文' },
+  { value: 'en', label: 'English' },
+  { value: 'ja', label: '日本語' }
+]
+
+const PROVIDER_OPTIONS = [
+  { value: 'deepseek', label: 'DeepSeek v4' },
+  { value: 'openai', label: 'GPT 5.5' },
+  { value: 'codex-cli', label: 'Codex CLI' }
+]
+
+const PRESET_OPTIONS = [
+  { value: 'auto', label: '自动识别' },
+  { value: 'news', label: '新闻 / 事件' },
+  { value: 'knowledge', label: '知识 / 课程' },
+  { value: 'opinion', label: '评论 / 观点' },
+  { value: 'interview', label: '访谈 / 播客' },
+  { value: 'tutorial', label: '教程 / How-to' },
+  { value: 'generic', label: '通用' }
+]
 
 type ResultTab = 'article' | 'summary' | 'key-points' | 'mind-map' | 'transcript'
 
-// ── Transcript 段落渲染 ──
-
-const PARAGRAPH_GAP_MS = 2000  // 同 formatTranscript 的默认 2s 阈值
+const PARAGRAPH_GAP_MS = 2000
 
 function fmtTime(ms: number): string {
   const total = Math.floor(ms / 1000)
@@ -91,6 +181,11 @@ function fmtTime(ms: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
+function getMacroIndex(stage: string): number {
+  const idx = PIPELINE_MACRO.findIndex((m) => (m.stages as readonly string[]).includes(stage))
+  return idx >= 0 ? idx : 0
+}
+
 function TranscriptContent({
   segments,
   paragraphs,
@@ -98,18 +193,21 @@ function TranscriptContent({
 }: {
   segments: WhisperSegment[]
   paragraphs?: { startMs: number; endMs: number; text: string }[]
-  translation?: { targetLanguage: string; paragraphs: string[]; processingTimeMs: number; error?: string }
+  translation?: {
+    targetLanguage: string
+    paragraphs: string[]
+    processingTimeMs: number
+    error?: string
+  }
 }): JSX.Element {
   const [showTranslation, setShowTranslation] = useState(true)
 
   if (!segments.length) {
-    return <div style={{ color: '#555', textAlign: 'center', padding: 40 }}>无内容</div>
+    return <div style={{ color: 'var(--text-muted)', textAlign: 'center', padding: 40 }}>无内容</div>
   }
 
-  // Use pre-grouped paragraphs from main process, or fallback to gap-based grouping
   const paraGroups: WhisperSegment[][] = []
   if (paragraphs?.length) {
-    // Map paragraph boundaries back to segment groups
     let segIdx = 0
     for (const para of paragraphs) {
       const group: WhisperSegment[] = []
@@ -120,7 +218,6 @@ function TranscriptContent({
       if (group.length) paraGroups.push(group)
     }
   } else {
-    // Fallback: gap-based grouping
     let current: WhisperSegment[] = []
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i]
@@ -162,14 +259,14 @@ function TranscriptContent({
             <div className="paragraph-segments">
               {para.map((seg, si) => (
                 <div key={si} className="segment" data-segment-row data-start-ms={seg.start}>
-                  <span className="segment-time">{fmtTime(seg.start)}</span>
+                  <span className="segment-time">[{fmtTime(seg.start)}]</span>
                   <span className="segment-text">{seg.text}</span>
                 </div>
               ))}
             </div>
             {showTranslation && hasTranslation && translation!.paragraphs[pi] && (
               <div className="paragraph-translation">
-                <span className="translation-label">ZH</span>
+                <span className="translation-label">TRANSLATION // ZH:</span>
                 <span className="translation-text">{translation!.paragraphs[pi]}</span>
               </div>
             )}
@@ -180,8 +277,10 @@ function TranscriptContent({
   )
 }
 
-export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.Element {
-  const log = (msg: string) => { onLog?.(msg) }
+export function VideoAnalysisPanel({ savePath, sessData, incomingUrl, onLog }: Props): JSX.Element {
+  const log = (msg: string) => {
+    onLog?.(msg)
+  }
   const [url, setUrl] = useState('')
   const [strategy, setStrategy] = useState<'asr-only' | 'ocr'>('asr-only')
   const [model, setModel] = useState<'medium' | 'large-v3'>('large-v3')
@@ -191,7 +290,11 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
   const [llmModel, setLlmModel] = useState('deepseek-chat')
   const [llmApiKey, setLlmApiKey] = useState('')
   const [saveApiKey, setSaveApiKey] = useState(false)
-  const [analysisTypes, setAnalysisTypes] = useState<ContentAnalysisType[]>(['summary', 'key-points', 'mind-map'])
+  const [analysisTypes, setAnalysisTypes] = useState<ContentAnalysisType[]>([
+    'summary',
+    'key-points',
+    'mind-map'
+  ])
   const [analysisPreset, setAnalysisPreset] = useState<AnalysisPreset>('auto')
   const [existingFolderPath, setExistingFolderPath] = useState('')
   const [existingCandidates, setExistingCandidates] = useState<ExistingTranscriptCandidate[]>([])
@@ -204,24 +307,32 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
 
-  // Unified tab state
   const [activeTab, setActiveTab] = useState<ResultTab>('article')
   const [analysisArticle, setAnalysisArticle] = useState('')
   const [articleLoading, setArticleLoading] = useState(false)
   const [showFileDetails, setShowFileDetails] = useState(false)
 
   const currentIdRef = useRef<string>('')
-  const resultRef = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
+    if (incomingUrl?.url && !analyzing) {
+      setUrl(incomingUrl.url)
+      setError('')
+    }
+  }, [incomingUrl, analyzing])
+
+  useEffect(() => {
     window.electron.checkAnalysisDeps?.().then(setDeps).catch(() => {})
-    window.electron.getLlmSettings?.().then((settings) => {
-      setLlmProvider(settings.provider)
-      setLlmModel(settings.model)
-      setLlmApiKey(settings.apiKey || '')
-      setSaveApiKey(settings.saveApiKey)
-    }).catch(() => {})
+    window.electron.getLlmSettings
+      ?.()
+      .then((settings) => {
+        setLlmProvider(settings.provider)
+        setLlmModel(settings.model)
+        setLlmApiKey(settings.apiKey || '')
+        setSaveApiKey(settings.saveApiKey)
+      })
+      .catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -231,13 +342,11 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
       if (data.id === currentIdRef.current) {
         setProgress(data)
         const elapsed = formatElapsed(data.elapsed)
-        // Stage change — always log with full detail
         if (data.stage !== lastStage) {
           lastStage = data.stage
           lastLogPct = -1
           log(`[${STAGE_LABELS[data.stage] || data.stage}] ${data.message} (${elapsed})`)
         } else {
-          // Within same stage — log at ~10% intervals or on meaningful messages
           const nextMilestone = Math.floor(data.percent / 10) * 10
           if (nextMilestone > lastLogPct) {
             lastLogPct = nextMilestone
@@ -252,26 +361,41 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
         setProgress(null)
         if (data.error) {
           setError(data.error)
-          log(`❌ 分析失败: ${data.error}`)
+          log(`[ERR] 分析失败: ${data.error}`)
         } else {
-          log(`✅ 分析完成: ${data.title} · ${data.transcript.segments.length}段 · ${data.subtitleSource === 'external' ? '外挂字幕' : data.subtitleSource === 'ocr' ? 'ASR+OCR 校验' : 'GPU ASR'}`)
+          log(
+            `[OK] 分析完成: ${data.title} · ${data.transcript.segments.length}段 · ${
+              data.subtitleSource === 'external'
+                ? '外挂字幕'
+                : data.subtitleSource === 'ocr'
+                  ? 'ASR+OCR 校验'
+                  : 'GPU ASR'
+            }`
+          )
           if (data.llmProvider) log(`  LLM: ${data.llmProvider}/${data.llmModel}`)
           setResult(data)
-          // Load analysis.md content
           if (data.outputFiles.analysisMd) {
             setArticleLoading(true)
             setActiveTab('article')
-            window.electron.readAnalysisFile(data.outputFiles.analysisMd)
-              .then((content) => { setAnalysisArticle(content); setArticleLoading(false) })
-              .catch(() => { setArticleLoading(false) })
+            window.electron
+              .readAnalysisFile(data.outputFiles.analysisMd)
+              .then((content) => {
+                setAnalysisArticle(content)
+                setArticleLoading(false)
+              })
+              .catch(() => {
+                setArticleLoading(false)
+              })
           }
         }
       }
     })
     window.electron.onAnalysisError((data: { id: string; error: string }) => {
       if (data.id === currentIdRef.current) {
-        setAnalyzing(false); setProgress(null); setError(data.error)
-        log(`❌ 分析错误: ${data.error}`)
+        setAnalyzing(false)
+        setProgress(null)
+        setError(data.error)
+        log(`[ERR] 分析错误: ${data.error}`)
       }
     })
     return () => {
@@ -280,9 +404,6 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
       window.electron.onAnalysisError(() => {})
     }
   }, [])
-
-  // Scroll into result view
-  useEffect(() => { resultRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [result])
 
   const handleProviderChange = (provider: LLMProvider) => {
     setLlmProvider(provider)
@@ -311,12 +432,17 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
 
   const handleStart = async () => {
     if (!url.trim()) return
-    if (!savePath) { setError('请先在左侧面板选择保存目录'); return }
+    if (!savePath) {
+      setError('请先在顶部状态栏或系统配置中选择保存目录')
+      return
+    }
 
-    setError(''); setResult(null); setAnalyzing(true)
+    setError('')
+    setResult(null)
+    setAnalyzing(true)
     const id = crypto.randomUUID()
     currentIdRef.current = id
-    log(`🚀 开始视频分析: ${url.trim()}`)
+    log(`[ANALYSIS] 开始视频分析: ${url.trim()}`)
 
     try {
       await saveCurrentLlmSettings()
@@ -334,10 +460,16 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
         analysisTypes,
         analysisPreset
       })
-      if (res?.error) { setError(res.error); setAnalyzing(false) }
-      else if (res?.transcript) { setResult(res); setAnalyzing(false) }
+      if (res?.error) {
+        setError(res.error)
+        setAnalyzing(false)
+      } else if (res?.transcript) {
+        setResult(res)
+        setAnalyzing(false)
+      }
     } catch (e: any) {
-      setError(e?.message || String(e)); setAnalyzing(false)
+      setError(e?.message || String(e))
+      setAnalyzing(false)
     }
   }
 
@@ -355,7 +487,9 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
       setExistingCandidates(candidates)
       setSelectedTranscriptPath(candidates[0]?.path || '')
       if (!candidates.length) {
-        setError('没有找到候选转录文件：请使用 transcript.txt、transcript.md、transcript.llm.md，或包含"## 转录文本"的 README.md。')
+        setError(
+          '没有找到候选转录文件：请使用 transcript.txt、transcript.md、transcript.llm.md，或包含"## 转录文本"的 README.md。'
+        )
       }
     } catch (e: any) {
       setError(e?.message || String(e))
@@ -363,13 +497,23 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
   }
 
   const handleAnalyzeExisting = async () => {
-    if (!existingFolderPath) { setError('请先选择已有文章文件夹'); return }
-    if (!selectedTranscriptPath) { setError('请先选择要分析的转录文件'); return }
+    if (!existingFolderPath) {
+      setError('请先选择已有文章文件夹')
+      return
+    }
+    if (!selectedTranscriptPath) {
+      setError('请先选择要分析的转录文件')
+      return
+    }
 
-    setError(''); setResult(null); setAnalyzing(true)
+    setError('')
+    setResult(null)
+    setAnalyzing(true)
     const id = crypto.randomUUID()
     currentIdRef.current = id
-    log(`📂 已有文本分析: ${existingFolderPath} (${selectedTranscriptPath.split(/[/\\]/).pop()})`)
+    log(
+      `[ANALYSIS] 已有文本分析: ${existingFolderPath} (${selectedTranscriptPath.split(/[/\\]/).pop()})`
+    )
 
     try {
       await saveCurrentLlmSettings()
@@ -384,18 +528,25 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
         language,
         analysisPreset
       })
-      if (res?.error) { setError(res.error); setAnalyzing(false) }
-      else if (res?.transcript) { setResult(res); setAnalyzing(false) }
+      if (res?.error) {
+        setError(res.error)
+        setAnalyzing(false)
+      } else if (res?.transcript) {
+        setResult(res)
+        setAnalyzing(false)
+      }
     } catch (e: any) {
-      setError(e?.message || String(e)); setAnalyzing(false)
+      setError(e?.message || String(e))
+      setAnalyzing(false)
     }
   }
 
   const handleCancel = async () => {
     if (currentIdRef.current) {
       await window.electron.cancelAnalysis(currentIdRef.current)
-      setAnalyzing(false); setProgress(null)
-      log('⏹ 已取消分析')
+      setAnalyzing(false)
+      setProgress(null)
+      log('[ANALYSIS] 已取消分析')
     }
   }
 
@@ -414,28 +565,23 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
     return `${Math.floor(sec / 60)}m ${sec % 60}s`
   }
 
-  const getStageIndex = (stage: string) => {
-    const idx = STAGES.indexOf(stage as any)
-    return idx >= 0 ? idx : (stage === 'checking-deps' ? -1 : STAGES.length)
-  }
-
   const handleSeekTranscript = (seconds: number) => {
     setActiveTab('transcript')
-    // Scroll to segment after a tick
     setTimeout(() => {
       const targetMs = seconds * 1000
-      const node = contentRef.current?.querySelector<HTMLElement>(`[data-start-ms="${targetMs}"]`)
-        || contentRef.current?.querySelector<HTMLElement>('[data-segment-row]')
+      const node =
+        contentRef.current?.querySelector<HTMLElement>(`[data-start-ms="${targetMs}"]`) ||
+        contentRef.current?.querySelector<HTMLElement>('[data-segment-row]')
       node?.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }, 50)
   }
 
-  // Simple markdown → HTML line-by-line renderer (handles tables, lists, code blocks)
   const renderMarkdown = (md: string): string => {
-    const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const escapeHtml = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
     const lines = md.split('\n')
-    const result: string[] = []
+    const out: string[] = []
     let inTable = false
     let inCodeBlock = false
     let inList = false
@@ -452,474 +598,644 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
 
     const flushTable = () => {
       if (!tableRows.length) return
-      result.push('<table>')
+      out.push('<table>')
       tableRows.forEach((row, idx) => {
-        const cells = row.split('|').map(c => c.trim()).filter(c => c !== '')
-        if (cells.every(c => /^[-:\s]+$/.test(c))) return // skip separator row
+        const cells = row
+          .split('|')
+          .map((c) => c.trim())
+          .filter((c) => c !== '')
+        if (cells.every((c) => /^[-:\s]+$/.test(c))) return
         const tag = idx === 0 ? 'th' : 'td'
-        result.push(`<tr>${cells.map(c => `<${tag}>${inlineFormat(c)}</${tag}>`).join('')}</tr>`)
+        out.push(`<tr>${cells.map((c) => `<${tag}>${inlineFormat(c)}</${tag}>`).join('')}</tr>`)
       })
-      result.push('</table>')
+      out.push('</table>')
       tableRows = []
       inTable = false
     }
 
     const flushList = () => {
-      if (inList) { result.push('</ul>'); inList = false }
+      if (inList) {
+        out.push('</ul>')
+        inList = false
+      }
     }
 
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i]
       const trimmed = raw.trim()
 
-      // Code block toggle
       if (trimmed.startsWith('```')) {
-        flushTable(); flushList()
+        flushTable()
+        flushList()
         inCodeBlock = !inCodeBlock
-        result.push(inCodeBlock ? '<pre><code>' : '</code></pre>')
+        out.push(inCodeBlock ? '<pre><code>' : '</code></pre>')
         continue
       }
       if (inCodeBlock) {
-        result.push(escapeHtml(raw))
+        out.push(escapeHtml(raw))
         continue
       }
 
-      // Table
       if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
         flushList()
-        if (!inTable) { inTable = true }
+        if (!inTable) inTable = true
         tableRows.push(trimmed)
         continue
       } else if (inTable) {
         flushTable()
       }
 
-      // Horizontal rule
       if (/^[-*_]{3,}$/.test(trimmed)) {
         flushList()
-        result.push('<hr/>')
+        out.push('<hr/>')
         continue
       }
 
-      // Headers
-      if (trimmed.startsWith('#### ')) { flushList(); result.push(`<h4>${inlineFormat(trimmed.slice(5))}</h4>`); continue }
-      if (trimmed.startsWith('### ')) { flushList(); result.push(`<h3>${inlineFormat(trimmed.slice(4))}</h3>`); continue }
-      if (trimmed.startsWith('## ')) { flushList(); result.push(`<h2>${inlineFormat(trimmed.slice(3))}</h2>`); continue }
-      if (trimmed.startsWith('# ')) { flushList(); result.push(`<h1>${inlineFormat(trimmed.slice(2))}</h1>`); continue }
+      if (trimmed.startsWith('#### ')) {
+        flushList()
+        out.push(`<h4>${inlineFormat(trimmed.slice(5))}</h4>`)
+        continue
+      }
+      if (trimmed.startsWith('### ')) {
+        flushList()
+        out.push(`<h3>${inlineFormat(trimmed.slice(4))}</h3>`)
+        continue
+      }
+      if (trimmed.startsWith('## ')) {
+        flushList()
+        out.push(`<h2>${inlineFormat(trimmed.slice(3))}</h2>`)
+        continue
+      }
+      if (trimmed.startsWith('# ')) {
+        flushList()
+        out.push(`<h1>${inlineFormat(trimmed.slice(2))}</h1>`)
+        continue
+      }
 
-      // Unordered list items
       if (/^[-*] /.test(trimmed)) {
-        if (!inList) { result.push('<ul>'); inList = true }
-        result.push(`<li>${inlineFormat(trimmed.slice(2))}</li>`)
+        if (!inList) {
+          out.push('<ul>')
+          inList = true
+        }
+        out.push(`<li>${inlineFormat(trimmed.slice(2))}</li>`)
         continue
       } else {
         flushList()
       }
 
-      // Empty line
-      if (!trimmed) { result.push('<br/>'); continue }
+      if (!trimmed) {
+        out.push('<br/>')
+        continue
+      }
 
-      // Paragraph
-      result.push(`<p>${inlineFormat(trimmed)}</p>`)
+      out.push(`<p>${inlineFormat(trimmed)}</p>`)
     }
 
     flushTable()
     flushList()
-    if (inCodeBlock) result.push('</code></pre>')
+    if (inCodeBlock) out.push('</code></pre>')
 
-    return result.join('\n')
+    return out.join('\n')
   }
 
-  // Available tabs based on result data
   const availableTabs: { key: ResultTab; label: string }[] = []
   if (analysisArticle || result?.outputFiles?.analysisMd) {
-    availableTabs.push({ key: 'article', label: '分析文章' })
+    availableTabs.push({ key: 'article', label: '01 分析文章' })
   }
-  if (result?.summary) availableTabs.push({ key: 'summary', label: '摘要' })
-  if (result?.keyPoints?.length) availableTabs.push({ key: 'key-points', label: '要点' })
-  if (result?.mindMap) availableTabs.push({ key: 'mind-map', label: '思维导图' })
-  availableTabs.push({ key: 'transcript', label: '转录文本' })
+  if (result?.summary) availableTabs.push({ key: 'summary', label: '02 摘要' })
+  if (result?.keyPoints?.length) availableTabs.push({ key: 'key-points', label: '03 要点' })
+  if (result?.mindMap) availableTabs.push({ key: 'mind-map', label: '04 思维导图' })
+  availableTabs.push({ key: 'transcript', label: '05 转录文本' })
+
+  const llmModelOptions =
+    llmProvider === 'deepseek'
+      ? [
+          { value: 'deepseek-chat', label: 'deepseek-chat (pro)' },
+          { value: 'deepseek-chat-flash', label: 'deepseek-chat (flash)' }
+        ]
+      : [{ value: 'gpt-5.5', label: 'gpt-5.5' }]
+
+  const existingCandidateOptions = existingCandidates.length
+    ? existingCandidates.map((c) => ({
+        value: c.path,
+        label: `${c.name}${c.recommended ? ' (推荐)' : ''}`
+      }))
+    : [{ value: '', label: '未找到候选文件' }]
+
+  const activeMacroIdx = progress
+    ? progress.stage === 'done'
+      ? PIPELINE_MACRO.length
+      : getMacroIndex(progress.stage)
+    : result
+      ? PIPELINE_MACRO.length
+      : -1
 
   return (
     <div className="analysis-panel">
-      {/* 依赖状态 */}
-      {deps && (!deps.whisperAvailable || !deps.modelAvailable) && (
-        <div className="deps-warning">
-          <h4>GPU 依赖未就绪</h4>
-          <div>whisper-cli: {deps.whisperAvailable ? '✅' : '❌'} | 模型: {deps.modelAvailable ? '✅' : '❌'}</div>
-        </div>
-      )}
+      {/* === Top 5-Stage Numbered Pipeline Track (Scheme B + Reference #2) === */}
+      <section className="pipeline-banner">
+        <div className="pipeline-nodes">
+          {PIPELINE_MACRO.map((node, idx) => {
+            const isDone = activeMacroIdx > idx
+            const isActive = activeMacroIdx === idx && !!progress
+            const statusCls = isDone ? 'done' : isActive ? 'active' : 'pending'
+            const filledCells = isActive ? Math.round(((progress?.percent || 0) / 100) * 14) : 0
 
-      {/* === 控制栏 === */}
-      <div className="analysis-controls">
-        <div className="control-group" style={{ flex: 1, minWidth: 240 }}>
-          <label>视频链接</label>
-          <input
-            type="text" className="styled-input"
-            placeholder="粘贴 B站 / YouTube 链接..."
-            value={url} onChange={(e) => setUrl(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleStart()}
-            disabled={analyzing} style={{ width: '100%' }}
-          />
-        </div>
-        <div className="control-group">
-          <label>策略</label>
-          <select value={strategy} onChange={(e) => setStrategy(e.target.value as any)} disabled={analyzing}>
-            <option value="asr-only">ASR 转录</option>
-            <option value="ocr">ASR+OCR 交叉验证</option>
-          </select>
-        </div>
-        <div className="control-group">
-          <label>模型</label>
-          <select value={model} onChange={(e) => setModel(e.target.value as any)} disabled={analyzing}>
-            <option value="large-v3">large-v3 (最准 ~3GB)</option>
-            <option value="medium">medium (推荐 ~1.5GB)</option>
-          </select>
-        </div>
-        <div className="control-group">
-          <label>语言</label>
-          <select value={language} onChange={(e) => setLanguage(e.target.value)} disabled={analyzing}>
-            <option value="auto">自动</option>
-            <option value="zh">中文</option><option value="en">English</option>
-            <option value="ja">日本語</option>
-          </select>
-        </div>
-        {analyzing ? (
-          <button className="analysis-btn cancel" onClick={handleCancel}><Square size={14} /> 取消</button>
-        ) : (
-          <button className="analysis-btn" onClick={handleStart} disabled={!url.trim() || !savePath}>
-            <Play size={14} /> 分析
-          </button>
-        )}
-      </div>
-
-      {/* === 已有文本分析 === */}
-      <div className="existing-analysis-panel">
-        <div className="existing-header">
-          <div>
-            <div className="existing-title">已有文本分析</div>
-            <div className="existing-subtitle">只读取 transcript.txt / transcript.md / transcript.llm.md / README.md</div>
-          </div>
-          <button className="icon-btn" onClick={handleSelectExistingFolder} disabled={analyzing}>
-            <FolderOpen size={14} /> 选择文件夹
-          </button>
-        </div>
-        {existingFolderPath && (
-          <div className="existing-controls">
-            <input className="styled-input existing-path" value={existingFolderPath} readOnly />
-            <select
-              value={selectedTranscriptPath}
-              onChange={(e) => setSelectedTranscriptPath(e.target.value)}
-              disabled={analyzing || !existingCandidates.length}
-            >
-              {existingCandidates.length ? existingCandidates.map((candidate) => (
-                <option key={candidate.path} value={candidate.path}>
-                  {candidate.name}{candidate.recommended ? ' (推荐)' : ''}
-                </option>
-              )) : (
-                <option value="">未找到候选文件</option>
-              )}
-            </select>
-            <button
-              className="analysis-btn"
-              onClick={handleAnalyzeExisting}
-              disabled={analyzing || !selectedTranscriptPath}
-            >
-              <Play size={14} /> 分析已有文本
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* === LLM 设置 === */}
-      <div className="llm-settings">
-        <button className="settings-toggle" onClick={() => setSettingsOpen(!settingsOpen)} type="button">
-          <Settings size={14} /> LLM 设置
-        </button>
-        {settingsOpen && (
-          <div className="llm-settings-body">
-            <div className="control-group">
-              <label>Provider</label>
-              <select value={llmProvider} onChange={(e) => handleProviderChange(e.target.value as LLMProvider)} disabled={analyzing}>
-                <option value="deepseek">DeepSeek v4</option>
-                <option value="openai">GPT 5.5</option>
-                <option value="codex-cli">Codex CLI</option>
-              </select>
-            </div>
-            <div className="control-group">
-              <label>模型</label>
-              <select value={llmModel} onChange={(e) => setLlmModel(e.target.value)} disabled={analyzing}>
-                {llmProvider === 'deepseek' ? (
-                  <>
-                    <option value="deepseek-chat">deepseek-chat (pro)</option>
-                    <option value="deepseek-chat-flash">deepseek-chat (flash)</option>
-                  </>
+            return (
+              <div key={node.num} className={`pipeline-node ${statusCls}`}>
+                <div className="pipeline-node-top">
+                  <span>
+                    [{node.num} // {node.code}]
+                  </span>
+                  <span>
+                    {isDone
+                      ? 'OK'
+                      : isActive
+                        ? `${progress?.percent || 0}%`
+                        : 'WAIT'}
+                  </span>
+                </div>
+                {isActive ? (
+                  <div className="pipeline-seg-mini">
+                    {Array.from({ length: 14 }).map((_, ci) => {
+                      const isLeading = ci === Math.min(filledCells, 13)
+                      return (
+                        <span
+                          key={ci}
+                          className={`pipeline-seg-cell ${
+                            isLeading ? 'leading' : ci < filledCells ? 'filled' : ''
+                          }`}
+                        />
+                      )
+                    })}
+                  </div>
                 ) : (
-                  <option value="gpt-5.5">gpt-5.5</option>
+                  <div className="pipeline-node-sub">{node.label}</div>
                 )}
-              </select>
-            </div>
-            {llmProvider !== 'codex-cli' && (
-              <div className="control-group api-key-group">
-                <label>API Key</label>
-                <input
-                  type="password"
-                  className="styled-input"
-                  value={llmApiKey}
-                  onChange={(e) => setLlmApiKey(e.target.value)}
-                  placeholder={llmProvider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'OPENAI_API_KEY'}
-                  disabled={analyzing}
-                />
               </div>
-            )}
-            {llmProvider !== 'codex-cli' && (
-              <label className="save-key-option">
-                <input
-                  type="checkbox"
-                  checked={saveApiKey}
-                  onChange={(e) => setSaveApiKey(e.target.checked)}
-                  disabled={analyzing}
-                />
-                保存 API key
-              </label>
-            )}
-            <div className="control-group" style={{ marginTop: 8 }}>
-              <label>分析类型</label>
-              <select value={analysisPreset} onChange={(e) => setAnalysisPreset(e.target.value as AnalysisPreset)} disabled={analyzing}>
-                <option value="auto">自动识别</option>
-                <option value="news">新闻 / 事件</option>
-                <option value="knowledge">知识 / 课程</option>
-                <option value="opinion">评论 / 观点</option>
-                <option value="interview">访谈 / 播客</option>
-                <option value="tutorial">教程 / How-to</option>
-                <option value="generic">通用</option>
-              </select>
-            </div>
-            <div className="analysis-type-options">
-              <label><input type="checkbox" checked={analysisTypes.includes('summary')} onChange={() => toggleAnalysisType('summary')} disabled={analyzing} /> 摘要</label>
-              <label><input type="checkbox" checked={analysisTypes.includes('key-points')} onChange={() => toggleAnalysisType('key-points')} disabled={analyzing} /> 要点</label>
-              <label><input type="checkbox" checked={analysisTypes.includes('mind-map')} onChange={() => toggleAnalysisType('mind-map')} disabled={analyzing} /> 思维导图</label>
-            </div>
-          </div>
-        )}
-      </div>
+            )
+          })}
+        </div>
 
-      {/* === 进度面板 === */}
-      {progress && (
-        <div className="analysis-progress">
-          <div className="progress-top">
-            <div>
-              <div className="progress-stage-name">
-                {STAGE_LABELS[progress.stage] || progress.stage}
-              </div>
-              <div className="progress-stage-detail">
-                阶段进度 {progress.percent}%
-              </div>
-            </div>
-            <div className="progress-right">
-              <div className="progress-pct">{progress.overallPercent}%</div>
-              <div className="progress-elapsed">
-                <Clock size={10} style={{ verticalAlign: 'middle', marginRight: 2 }} />
+        {progress && (
+          <div className="pipeline-status-strip">
+            <span className="pipeline-status-msg">
+              [{STAGE_LABELS[progress.stage] || progress.stage}] {progress.message}
+            </span>
+            <span className="pipeline-status-meta">
+              <span>OVERALL {progress.overallPercent}%</span>
+              <span>
+                <Clock size={11} style={{ verticalAlign: 'middle', marginRight: 3 }} />
                 {formatElapsed(progress.elapsed)}
-              </div>
-            </div>
-          </div>
-
-          <div className="stage-indicator">
-            {STAGES.map((s) => {
-              const si = STAGES.indexOf(s)
-              const currentIdx = getStageIndex(progress.stage)
-              let cls = ''
-              if (si < currentIdx) cls = 'done'
-              else if (si === currentIdx) cls = 'active'
-              return <div key={s} className={`stage-dot ${cls}`} style={{ flex: 1 }} title={STAGE_LABELS[s]} />
-            })}
-          </div>
-
-          {progress.stage !== 'done' && (
-            <div className="progress-bar-bg" style={{ marginTop: 10 }}>
-              <div className="progress-bar-fill" style={{ width: `${progress.percent}%` }} />
-            </div>
-          )}
-
-          <div className="progress-msg">{progress.message}</div>
-        </div>
-      )}
-
-      {/* === 错误 === */}
-      {error && (
-        <div className="error-banner">
-          <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} />
-          <span className="error-text">{error}</span>
-          <button
-            className="copy-error-btn"
-            onClick={() => {
-              navigator.clipboard.writeText(error).then(() => {
-                setCopied(true)
-                setTimeout(() => setCopied(false), 2000)
-              }).catch(() => {})
-            }}
-            title="复制错误信息"
-          >
-            {copied ? <CheckCircle2 size={13} color="#1db954" /> : <Copy size={13} />}
-          </button>
-        </div>
-      )}
-
-      {/* === 完成提示 (redesigned: compact) === */}
-      {result && (
-        <div className="completion-banner">
-          <span className="completion-icon">✅</span>
-          <div className="completion-summary">
-            <strong>分析完成</strong>
-            <span className="completion-meta">
-              · {result.transcript.segments.length} 段
-              · {result.subtitleSource === 'external' ? '外挂字幕' : result.subtitleSource === 'ocr' ? 'ASR+OCR 校验' : 'GPU 语音识别'}
-              {result.analysisPreset && result.analysisPreset !== 'auto' && (
-                <> · 分析类型: {result.analysisPreset === 'news' ? '新闻/事件' : result.analysisPreset === 'knowledge' ? '知识/课程' : result.analysisPreset === 'opinion' ? '评论/观点' : result.analysisPreset === 'interview' ? '访谈/播客' : result.analysisPreset === 'tutorial' ? '教程/How-to' : '通用'}
-                  {result.classification ? ` (${Math.round(result.classification.confidence * 100)}%)` : ' (用户选择)'}
-                </>
-              )}
-              {result.llmProvider && <> · {result.llmProvider} / {result.llmModel}</>}
+              </span>
             </span>
           </div>
-          <div className="completion-actions">
-            <button className="completion-btn primary" onClick={() => handleOpenFile(result.outputFiles.analysisMd)} title="打开分析文章">
-              <FileText size={14} /> 分析文章
-            </button>
-            <button className="completion-btn" onClick={() => handleOpenFile(result.savePath || result.outputFiles.analysisMd)} title="打开文件夹">
-              <FolderOpen size={14} /> 文件夹
-            </button>
-            {result.outputFiles.promptMd && (
-              <button className="completion-btn" onClick={() => handleOpenFile(result.outputFiles.promptMd)} title="查看 Prompt">
-                <ExternalLink size={14} /> Prompt
-              </button>
-            )}
-            <button className="completion-btn" onClick={() => handleCopy(result.transcript.fullText)} title="复制全文">
-              {copied ? <CheckCircle2 size={14} color="#1db954" /> : <Copy size={14} />}
-              {copied ? '已复制' : '复制'}
-            </button>
-          </div>
-          <button
-            className="file-details-toggle"
-            onClick={() => setShowFileDetails(!showFileDetails)}
-            title={showFileDetails ? '收起路径' : '显示文件路径'}
-          >
-            {showFileDetails ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            文件路径
-          </button>
-          {showFileDetails && (
-            <div className="file-details">
-              {result.outputFiles.analysisMd && (
-                <div className="file-detail-row">
-                  <span className="file-label">分析文章</span>
-                  <code className="file-path-code">{result.outputFiles.analysisMd}</code>
-                </div>
-              )}
-              {result.outputFiles.promptMd && (
-                <div className="file-detail-row">
-                  <span className="file-label">Prompt</span>
-                  <code className="file-path-code">{result.outputFiles.promptMd}</code>
-                </div>
-              )}
-              <div className="file-detail-row">
-                <span className="file-label">数据</span>
-                <code className="file-path-code">{result.outputFiles.json}</code>
+        )}
+      </section>
+
+      {/* === 34 / 66 Architectural Split Reading Console === */}
+      <div className="analysis-split">
+        {/* Left Control & Key-Points Index Column */}
+        <aside className="analysis-left-col">
+          {deps && (!deps.whisperAvailable || !deps.modelAvailable) && (
+            <div className="deps-warning">
+              <span>GPU 依赖未就绪</span>
+              <span>
+                CLI:{deps.whisperAvailable ? 'OK' : 'NO'} / MODEL:{deps.modelAvailable ? 'OK' : 'NO'}
+              </span>
+            </div>
+          )}
+
+          {/* Bay 1: URL & Strategy */}
+          <section className="a-bay">
+            <div className="a-bay-header">
+              <span>// URL INPUT & TARGET</span>
+              <span className="hud-pill accent">{model}</span>
+            </div>
+            <div className="a-bay-body">
+              <div className="control-group">
+                <label>VIDEO STREAM URL</label>
+                <input
+                  type="text"
+                  className="styled-input analysis-url-input"
+                  placeholder="粘贴 B站 / YouTube 链接..."
+                  value={url}
+                  onChange={(e) => setUrl(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleStart()}
+                  disabled={analyzing}
+                />
               </div>
-              <div className="file-detail-row">
-                <span className="file-label">转录</span>
-                <code className="file-path-code">{result.outputFiles.txt}</code>
+
+              <div className="a-grid-2">
+                <div className="control-group">
+                  <label>STRATEGY</label>
+                  <CustomSelect
+                    size="sm"
+                    value={strategy}
+                    onChange={(v) => setStrategy(v)}
+                    options={STRATEGY_OPTIONS}
+                    disabled={analyzing}
+                  />
+                </div>
+                <div className="control-group">
+                  <label>LANGUAGE</label>
+                  <CustomSelect
+                    size="sm"
+                    value={language}
+                    onChange={(v) => setLanguage(v)}
+                    options={LANGUAGE_OPTIONS}
+                    disabled={analyzing}
+                  />
+                </div>
+              </div>
+
+              <div className="control-group">
+                <label>WHISPER MODEL</label>
+                <CustomSelect
+                  size="sm"
+                  value={model}
+                  onChange={(v) => setModel(v)}
+                  options={MODEL_OPTIONS}
+                  disabled={analyzing}
+                />
+              </div>
+
+              {analyzing ? (
+                <button type="button" className="analysis-btn cancel" onClick={handleCancel}>
+                  <Square size={13} /> ABORT // 取消分析
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="analysis-btn"
+                  onClick={handleStart}
+                  disabled={!url.trim() || !savePath}
+                >
+                  <Play size={13} /> EXECUTE // 开始分析
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Bay 2: Existing Folder Analysis */}
+          <section className="a-bay">
+            <div className="a-bay-header">
+              <span>// EXISTING ARCHIVE</span>
+              <button
+                type="button"
+                className="tactical-mini-btn"
+                onClick={handleSelectExistingFolder}
+                disabled={analyzing}
+              >
+                <FolderOpen size={11} /> 选择目录
+              </button>
+            </div>
+            {existingFolderPath && (
+              <div className="a-bay-body">
+                <input
+                  className="styled-input analysis-url-input"
+                  value={existingFolderPath}
+                  readOnly
+                />
+                <CustomSelect
+                  size="sm"
+                  value={selectedTranscriptPath}
+                  onChange={(v) => setSelectedTranscriptPath(v)}
+                  options={existingCandidateOptions}
+                  disabled={analyzing || !existingCandidates.length}
+                />
+                <button
+                  type="button"
+                  className="secondary-exec-btn"
+                  onClick={handleAnalyzeExisting}
+                  disabled={analyzing || !selectedTranscriptPath}
+                >
+                  <Play size={12} /> ANALYZE ARCHIVE // 分析已有文本
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Bay 3: LLM Engine & Preset */}
+          <section className="a-bay">
+            <button
+              className="settings-toggle"
+              onClick={() => setSettingsOpen(!settingsOpen)}
+              type="button"
+            >
+              <span className="settings-toggle-left">
+                <Settings size={13} color="var(--primary)" />
+                <span>// LLM ENGINE & PRESET</span>
+              </span>
+              <span>{settingsOpen ? '[-]' : '[+]'}</span>
+            </button>
+            {settingsOpen && (
+              <div className="a-bay-body">
+                <div className="a-grid-2">
+                  <div className="control-group">
+                    <label>PROVIDER</label>
+                    <CustomSelect
+                      size="sm"
+                      value={llmProvider}
+                      onChange={(v) => handleProviderChange(v as LLMProvider)}
+                      options={PROVIDER_OPTIONS}
+                      disabled={analyzing}
+                    />
+                  </div>
+                  <div className="control-group">
+                    <label>MODEL</label>
+                    <CustomSelect
+                      size="sm"
+                      value={llmModel}
+                      onChange={(v) => setLlmModel(v)}
+                      options={llmModelOptions}
+                      disabled={analyzing}
+                    />
+                  </div>
+                </div>
+
+                {llmProvider !== 'codex-cli' && (
+                  <>
+                    <div className="control-group">
+                      <label>API KEY</label>
+                      <input
+                        type="password"
+                        className="styled-input analysis-url-input"
+                        value={llmApiKey}
+                        onChange={(e) => setLlmApiKey(e.target.value)}
+                        placeholder={
+                          llmProvider === 'deepseek' ? 'DEEPSEEK_API_KEY' : 'OPENAI_API_KEY'
+                        }
+                        disabled={analyzing}
+                      />
+                    </div>
+                    <label className="save-key-option">
+                      <input
+                        type="checkbox"
+                        checked={saveApiKey}
+                        onChange={(e) => setSaveApiKey(e.target.checked)}
+                        disabled={analyzing}
+                      />
+                      本地保存 API Key
+                    </label>
+                  </>
+                )}
+
+                <div className="control-group">
+                  <label>ANALYSIS PRESET</label>
+                  <CustomSelect
+                    size="sm"
+                    value={analysisPreset}
+                    onChange={(v) => setAnalysisPreset(v as AnalysisPreset)}
+                    options={PRESET_OPTIONS}
+                    disabled={analyzing}
+                  />
+                </div>
+
+                <div className="analysis-type-options">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={analysisTypes.includes('summary')}
+                      onChange={() => toggleAnalysisType('summary')}
+                      disabled={analyzing}
+                    />{' '}
+                    摘要
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={analysisTypes.includes('key-points')}
+                      onChange={() => toggleAnalysisType('key-points')}
+                      disabled={analyzing}
+                    />{' '}
+                    要点
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={analysisTypes.includes('mind-map')}
+                      onChange={() => toggleAnalysisType('mind-map')}
+                      disabled={analyzing}
+                    />{' '}
+                    导图
+                  </label>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Bay 4: Key Points Quick Index (Scheme B) */}
+          {result?.keyPoints && result.keyPoints.length > 0 && (
+            <section className="a-bay">
+              <div className="a-bay-header">
+                <span>// KEY POINTS INDEX</span>
+                <span className="hud-pill">{result.keyPoints.length}</span>
+              </div>
+              <div className="a-bay-body">
+                <div className="kp-index-list">
+                  {result.keyPoints.map((kp, i) => (
+                    <button
+                      type="button"
+                      key={`${kp.timestamp}-${i}`}
+                      className="kp-index-item"
+                      onClick={() => handleSeekTranscript(kp.timestamp)}
+                      title={kp.description}
+                    >
+                      <div className="kp-index-head">
+                        <span>[{String(i + 1).padStart(2, '0')}]</span>
+                        <span>{formatSeconds(kp.timestamp)}</span>
+                      </div>
+                      <div className="kp-index-title">{kp.title}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+        </aside>
+
+        {/* Right Reading & Transcript Terminal */}
+        <section className="analysis-right-col">
+          {error && (
+            <div className="error-banner">
+              <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
+              <span className="error-text">{error}</span>
+              <button
+                type="button"
+                className="copy-error-btn"
+                onClick={() => {
+                  navigator.clipboard
+                    .writeText(error)
+                    .then(() => {
+                      setCopied(true)
+                      setTimeout(() => setCopied(false), 2000)
+                    })
+                    .catch(() => {})
+                }}
+                title="复制错误信息"
+              >
+                {copied ? <CheckCircle2 size={13} color="var(--primary)" /> : <Copy size={13} />}
+              </button>
+            </div>
+          )}
+
+          {result ? (
+            <div className="analysis-result">
+              <div className="result-header">
+                <div className="result-title-row">
+                  <span className="result-title" title={result.title}>
+                    {result.title}
+                  </span>
+                  <span className="result-badge">
+                    {result.subtitleSource === 'external'
+                      ? 'SUBTITLE'
+                      : result.subtitleSource === 'ocr'
+                        ? 'ASR+OCR'
+                        : 'GPU ASR'}{' '}
+                    · {result.transcript.segments.length} SEG
+                  </span>
+                </div>
+                <div className="result-actions">
+                  <button
+                    type="button"
+                    className="tactical-mini-btn"
+                    onClick={() => handleOpenFile(result.outputFiles.analysisMd)}
+                  >
+                    <FileText size={11} /> 文章
+                  </button>
+                  <button
+                    type="button"
+                    className="tactical-mini-btn"
+                    onClick={() => handleOpenFile(result.savePath || result.outputFiles.analysisMd)}
+                  >
+                    <FolderOpen size={11} /> 目录
+                  </button>
+                  {result.outputFiles.promptMd && (
+                    <button
+                      type="button"
+                      className="tactical-mini-btn"
+                      onClick={() => handleOpenFile(result.outputFiles.promptMd)}
+                    >
+                      <ExternalLink size={11} /> Prompt
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="tactical-mini-btn"
+                    onClick={() => handleCopy(result.transcript.fullText)}
+                  >
+                    {copied ? <CheckCircle2 size={11} color="var(--primary)" /> : <Copy size={11} />}
+                    {copied ? '已复制' : '复制'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="result-tabs">
+                <div className="result-tabs-left">
+                  {availableTabs.map((tab) => (
+                    <button
+                      type="button"
+                      key={tab.key}
+                      className={`result-tab ${activeTab === tab.key ? 'active' : ''}`}
+                      onClick={() => setActiveTab(tab.key)}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="tactical-mini-btn"
+                  onClick={() => setShowFileDetails(!showFileDetails)}
+                >
+                  {showFileDetails ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                  PATHS
+                </button>
+              </div>
+
+              {showFileDetails && (
+                <div className="file-details">
+                  {result.outputFiles.analysisMd && (
+                    <div className="file-detail-row">
+                      <span className="file-label">ARTICLE</span>
+                      <code className="file-path-code">{result.outputFiles.analysisMd}</code>
+                    </div>
+                  )}
+                  {result.outputFiles.promptMd && (
+                    <div className="file-detail-row">
+                      <span className="file-label">PROMPT</span>
+                      <code className="file-path-code">{result.outputFiles.promptMd}</code>
+                    </div>
+                  )}
+                  <div className="file-detail-row">
+                    <span className="file-label">JSON</span>
+                    <code className="file-path-code">{result.outputFiles.json}</code>
+                  </div>
+                  <div className="file-detail-row">
+                    <span className="file-label">TXT</span>
+                    <code className="file-path-code">{result.outputFiles.txt}</code>
+                  </div>
+                </div>
+              )}
+
+              <div className="result-content" ref={contentRef}>
+                {activeTab === 'article' && (
+                  <div className="analysis-article">
+                    {articleLoading ? (
+                      <div className="article-loading">加载分析文章中...</div>
+                    ) : analysisArticle ? (
+                      <div
+                        className="markdown-body"
+                        dangerouslySetInnerHTML={{ __html: renderMarkdown(analysisArticle) }}
+                      />
+                    ) : (
+                      <div className="article-empty">
+                        <p>分析文章尚未生成。</p>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => handleOpenFile(result.outputFiles.analysisMd)}
+                        >
+                          <FileText size={13} /> 打开文件
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeTab === 'summary' && result.summary && (
+                  <SummaryContent summary={result.summary} />
+                )}
+
+                {activeTab === 'key-points' && !!result.keyPoints?.length && (
+                  <KeyPointsContent keyPoints={result.keyPoints} onSeek={handleSeekTranscript} />
+                )}
+
+                {activeTab === 'mind-map' && result.mindMap && (
+                  <MindMapContent mindMap={result.mindMap} />
+                )}
+
+                {activeTab === 'transcript' && (
+                  <TranscriptContent
+                    segments={result.transcript.segments}
+                    paragraphs={result.transcript.paragraphs}
+                    translation={result.transcript.translation}
+                  />
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="empty-state dot-matrix">
+              <Activity size={38} strokeWidth={1.3} className="icon" />
+              <div className="empty-deck-title">ANALYSIS TERMINAL STANDBY</div>
+              <div className="empty-deck-sub">
+                在左侧输入视频链接或选择已有归档目录，点击 EXECUTE // 开始分析
               </div>
             </div>
           )}
-        </div>
-      )}
-
-      {/* === 结果面板 (unified tabs) === */}
-      {result && (
-        <div className="analysis-result" ref={resultRef}>
-          <div className="result-header">
-            <div className="result-title-row">
-              <span className="result-title">{result.title}</span>
-              <span className={`result-badge ${result.subtitleSource === 'asr' ? 'asr' : ''}`}>
-                {result.subtitleSource === 'external' ? '📝 字幕' : result.subtitleSource === 'ocr' ? '🔍 ASR+OCR 校验' : '🎙 GPU ASR'} · {model}
-              </span>
-            </div>
-            <div className="result-actions">
-              <button className="icon-btn" onClick={() => handleOpenFile(result.outputFiles.analysisMd)} title="打开分析文章">
-                <FileText size={14} /> 分析文章
-              </button>
-              <button className="icon-btn" onClick={() => handleOpenFile(result.savePath || result.outputFiles.analysisMd)} title="打开文件位置">
-                <FolderOpen size={14} /> 文件夹
-              </button>
-            </div>
-          </div>
-
-          {/* Unified tab bar */}
-          <div className="result-tabs">
-            {availableTabs.map((tab) => (
-              <button
-                key={tab.key}
-                className={`result-tab ${activeTab === tab.key ? 'active' : ''}`}
-                onClick={() => setActiveTab(tab.key)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          {/* Single-scroll content area */}
-          <div className="result-content" ref={contentRef}>
-            {activeTab === 'article' && (
-              <div className="analysis-article">
-                {articleLoading ? (
-                  <div className="article-loading">加载分析文章中...</div>
-                ) : analysisArticle ? (
-                  <div className="markdown-body" dangerouslySetInnerHTML={{ __html: renderMarkdown(analysisArticle) }} />
-                ) : (
-                  <div className="article-empty">
-                    <p>分析文章尚未生成。</p>
-                    <button className="analysis-btn" onClick={() => handleOpenFile(result.outputFiles.analysisMd)}>
-                      <FileText size={14} /> 打开文件
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeTab === 'summary' && result.summary && (
-              <SummaryContent summary={result.summary} />
-            )}
-
-            {activeTab === 'key-points' && !!result.keyPoints?.length && (
-              <KeyPointsContent keyPoints={result.keyPoints} onSeek={handleSeekTranscript} />
-            )}
-
-            {activeTab === 'mind-map' && result.mindMap && (
-              <MindMapContent mindMap={result.mindMap} />
-            )}
-
-            {activeTab === 'transcript' && (
-              <TranscriptContent
-                segments={result.transcript.segments}
-                paragraphs={result.transcript.paragraphs}
-                translation={result.transcript.translation}
-              />
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* === 空状态 === */}
-      {!analyzing && !result && !error && (
-        <div className="empty-state">
-          <Activity size={48} strokeWidth={1} className="icon" />
-          <div style={{ fontSize: 14 }}>粘贴视频链接，点击"分析"</div>
-          <div style={{ fontSize: 11, color: '#2a2a2a' }}>
-            支持 B站 / YouTube · GPU 加速 (Vulkan)
-          </div>
-        </div>
-      )}
+        </section>
+      </div>
     </div>
   )
 }

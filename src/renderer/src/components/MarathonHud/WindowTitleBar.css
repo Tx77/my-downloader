@@ -1,0 +1,128 @@
+/* =========================================================
+   Marathon Frameless System Titlebar (28px Tactical Chrome)
+   ========================================================= */
+
+.m-titlebar {
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-void);
+  border-bottom: 1px solid var(--border);
+  padding-left: 12px;
+  -webkit-app-region: drag;
+  user-select: none;
+  z-index: 40;
+}
+
+.m-titlebar-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.09em;
+}
+
+.m-titlebar-led {
+  width: 6px;
+  height: 6px;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+
+.m-titlebar-led.busy {
+  animation: ledPulse 1s ease-in-out infinite;
+}
+
+.m-titlebar-emblem {
+  width: 11px;
+  height: 11px;
+  color: var(--bone-soft);
+  flex-shrink: 0;
+}
+
+.m-titlebar-brand {
+  color: var(--bone);
+  font-weight: 700;
+}
+
+.m-titlebar-sep {
+  color: var(--text-muted);
+}
+
+.m-titlebar-sub {
+  color: var(--text-sub);
+}
+
+.m-titlebar-ver {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.m-titlebar-right {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  gap: 10px;
+}
+
+.m-titlebar-status {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.m-titlebar-hatch {
+  width: 56px;
+  height: 8px;
+  background-image: repeating-linear-gradient(
+    -45deg,
+    var(--border-strong) 0px,
+    var(--border-strong) 3px,
+    transparent 3px,
+    transparent 6px
+  );
+  opacity: 0.85;
+}
+
+.m-titlebar-clock {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--bone-dim);
+  padding-right: 4px;
+}
+
+.m-win-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  border-left: 1px solid var(--border);
+  -webkit-app-region: no-drag;
+}
+
+.m-win-btn {
+  width: 38px;
+  height: 100%;
+  background: transparent;
+  border: none;
+  color: var(--text-sub);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.m-win-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--primary);
+}
+
+.m-win-btn.close:hover {
+  background: var(--error);
+  color: #ffffff;
+}

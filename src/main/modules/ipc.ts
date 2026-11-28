@@ -193,62 +193,118 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
     })
   })
 
+  // Windows 上进程刚被 taskkill 结束时文件句柄可能有短暂锁死，带退避重试删除
+  const unlinkWithRetry = async (targetPath: string, retries = 4, delayMs = 250): Promise<boolean> => {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        await fs.unlink(targetPath)
+        return true
+      } catch (e: any) {
+        if (e?.code === 'ENOENT') return true
+        if (
+          attempt < retries &&
+          (e?.code === 'EBUSY' || e?.code === 'EPERM' || e?.code === 'EACCES')
+        ) {
+          await new Promise((r) => setTimeout(r, delayMs * (attempt + 1)))
+          continue
+        }
+        return false
+      }
+    }
+    return false
+  }
+
   ipcMain.handle(
     'delete-local-file',
     async (_event, filePath: string, title: string, ext: string) => {
       try {
-        // 1) 生成多个候选标题（Windows 非法字符处理）
+        if (!filePath || !title) return true
+
+        // 1) 生成多个候选标题：原始 / 删除非法字符 / yt-dlp Windows 全角替换规则
         const sanitize = (s: string) => s.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '').trim()
+        const ytdlpWinSanitize = (s: string) =>
+          s
+            .replace(/\|/g, '｜')
+            .replace(/:/g, '：')
+            .replace(/\?/g, '？')
+            .replace(/"/g, '＂')
+            .replace(/\*/g, '＊')
+            .replace(/</g, '＜')
+            .replace(/>/g, '＞')
+            .replace(/\//g, '⧸')
+            .replace(/\\/g, '⧹')
+            .trim()
+        // 统一归一化（剔除半角/全角非法符号与多余空格），解决 yt-dlp 全角替换、韩文/日文 cp936 路径乱码与长标题截断
+        const normalizeForMatch = (s: string) =>
+          s
+            .replace(/[<>:"/\\|?*｜：？＂＊＜＞⧸⧹\u0000-\u001F]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase()
+
         const t1 = title.trim()
         const t2 = sanitize(title)
+        const t3 = ytdlpWinSanitize(title)
+        const normTitle = normalizeForMatch(title)
 
-        const exts = new Set([ext, 'mp4', 'webm', 'm4a', 'mp3'])
+        const exts = new Set([ext, 'mp4', 'webm', 'mkv', 'm4a', 'mp3', 'opus'])
         const candidates: string[] = []
 
-        for (const t of new Set([t1, t2])) {
+        for (const t of new Set([t1, t2, t3])) {
           if (!t) continue
           for (const e of exts) {
+            if (!e) continue
             candidates.push(join(filePath, `${t}.${e}`))
             candidates.push(join(filePath, `${t}.${e}.part`))
+            candidates.push(join(filePath, `${t}.${e}.ytdl`))
           }
         }
 
         // 2) 先按候选精确删
         for (const p of candidates) {
-          try {
-            await fs.unlink(p)
-          } catch (e: any) {
-            if (e?.code !== 'ENOENT') {
-            }
-          }
+          await unlinkWithRetry(p, 2, 200)
         }
 
-        // 3) 再扫描目录：删除 “以标题开头” 的文件（含 .part）
-        //    这是为了覆盖 yt-dlp 清洗标题 / 合并输出 mp4 / 中间文件名变化
-        const files = await fs.readdir(filePath)
-        const prefixes = new Set([t1, t2].filter(Boolean))
+        // 3) 再扫描目录：同时支持精确前缀与归一化前缀匹配（覆盖全角替换、.fXXX.webm/.part/.ytdl/.temp/.part-FragN）
+        const files = await fs.readdir(filePath).catch(() => [])
+        const prefixes = Array.from(new Set([t1, t2, t3].filter(Boolean)))
+
+        const isDeletableMediaOrTemp = (lower: string) =>
+          lower.endsWith('.mp4') ||
+          lower.endsWith('.webm') ||
+          lower.endsWith('.mkv') ||
+          lower.endsWith('.m4a') ||
+          lower.endsWith('.mp3') ||
+          lower.endsWith('.opus') ||
+          lower.endsWith('.flv') ||
+          lower.endsWith('.ts') ||
+          lower.endsWith('.srt') ||
+          lower.endsWith('.vtt') ||
+          lower.endsWith('.part') ||
+          lower.endsWith('.ytdl') ||
+          lower.endsWith('.temp') ||
+          lower.includes('.part-frag')
 
         for (const f of files) {
-          for (const prefix of prefixes) {
-            if (f.startsWith(prefix)) {
-              // 只删常见媒体与临时后缀，避免误伤
-              const lower = f.toLowerCase()
-              if (
-                lower.endsWith('.mp4') ||
-                lower.endsWith('.webm') ||
-                lower.endsWith('.m4a') ||
-                lower.endsWith('.mp3') ||
-                lower.endsWith('.part') ||
-                lower.endsWith('.ytdl')
-              ) {
-                try {
-                  await fs.unlink(join(filePath, f))
-                } catch (e: any) {
-                  if (e?.code !== 'ENOENT') {
-                  }
-                }
-              }
-            }
+          const lower = f.toLowerCase()
+          if (!isDeletableMediaOrTemp(lower)) continue
+
+          const stripSuffixes = f
+            .replace(/\.part-frag\d+$/i, '')
+            .replace(/\.(part|ytdl|temp)$/i, '')
+            .replace(/\.(mp4|webm|mkv|m4a|mp3|opus|flv|ts|srt|vtt)$/i, '')
+            .replace(/\.f\d+$/i, '')
+          const normFileStem = normalizeForMatch(stripSuffixes)
+
+          const exactMatch = prefixes.some((prefix) => f.startsWith(prefix))
+          const normalizedMatch =
+            normTitle.length >= 6 &&
+            normFileStem.length >= 6 &&
+            (normFileStem.startsWith(normTitle) ||
+              (normFileStem.length >= 16 && normTitle.startsWith(normFileStem)))
+
+          if (exactMatch || normalizedMatch) {
+            await unlinkWithRetry(join(filePath, f), 4, 250)
           }
         }
 
@@ -273,11 +329,9 @@ export function setupIpcHandlers(mainWindow: BrowserWindow) {
     let ok = true
     for (const raw of paths) {
       const p = norm(raw)
-      try {
-        await fs.unlink(p)
-      } catch (e: any) {
-        if (e?.code !== 'ENOENT') ok = false
-      }
+      if (!p) continue
+      const removed = await unlinkWithRetry(p, 4, 250)
+      if (!removed) ok = false
     }
     return ok
   })

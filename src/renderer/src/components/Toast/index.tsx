@@ -1,52 +1,96 @@
-import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2 } from 'lucide-react'
+import { useEffect, useRef, useState, JSX } from 'react'
+import { X } from 'lucide-react'
 import './index.css'
 
-/** 退出动画时长，必须与 index.css 里 .toast-exit 的 animation-duration 一致 */
+export interface ToastItem {
+  id: number
+  message: string
+  type: 'success' | 'error'
+}
+
+const DURATION_MS = 3200
 const EXIT_MS = 220
 
-export const Toast = ({ show, message, type, id, onClose }: any) => {
-  // onClose 用 ref 保存最新值：父组件每次渲染都会传入新的箭头函数，
-  // 一旦把它放进 effect 依赖，计时器就会被不断重置，
-  // 下载过程中进度事件频繁刷新页面时 toast 将永远不消失。
-  const onCloseRef = useRef(onClose)
-  useEffect(() => {
-    onCloseRef.current = onClose
-  }, [onClose])
-
-  // 自动关闭
-  useEffect(() => {
-    if (!show) return undefined
-    const timer = setTimeout(() => onCloseRef.current?.(), 3000)
-    return () => clearTimeout(timer)
-  }, [show, message, type, id])
-
-  // show 变 false 后不能立刻卸载，否则没有时间播放退出动画：
-  // 先挂上 closing 让它往上淡出，动画结束再真正移除。
+function ToastCard({
+  item,
+  onDismiss
+}: {
+  item: ToastItem
+  onDismiss: (id: number) => void
+}): JSX.Element {
   const [closing, setClosing] = useState(false)
-  const prevShow = useRef(show)
+  const dismissedRef = useRef(false)
+  const onDismissRef = useRef(onDismiss)
 
   useEffect(() => {
-    const was = prevShow.current
-    prevShow.current = show
+    onDismissRef.current = onDismiss
+  }, [onDismiss])
 
-    if (show) {
-      setClosing(false)
-      return undefined
-    }
-    if (!was) return undefined
-
+  const triggerClose = () => {
+    if (dismissedRef.current) return
+    dismissedRef.current = true
     setClosing(true)
-    const timer = setTimeout(() => setClosing(false), EXIT_MS)
-    return () => clearTimeout(timer)
-  }, [show])
+    setTimeout(() => onDismissRef.current(item.id), EXIT_MS)
+  }
 
-  if (!show && !closing) return null
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      triggerClose()
+    }, DURATION_MS)
+    return () => clearTimeout(timer)
+  }, [item.id])
+
+  const isError = item.type === 'error'
 
   return (
-    <div className={`toast-container ${type} ${closing ? 'toast-exit' : 'toast-enter'}`}>
-      {type === 'success' ? <CheckCircle2 size={20} /> : <AlertCircle size={20} />}
-      <span>{message}</span>
+    <div
+      className={`m-toast-shell ${isError ? 'error' : 'success'} ${closing ? 'toast-exit' : 'toast-enter'}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="m-toast-inner">
+        <div className="m-toast-top">
+          <div className="m-toast-tag">
+            <span className="m-toast-led" />
+            <span>{isError ? 'SYS.ALERT // ERR' : 'SYS.NOTIFY // OK'}</span>
+          </div>
+          <div className="m-toast-top-right">
+            <span className="m-toast-hatch" aria-hidden="true" />
+            <button
+              type="button"
+              className="m-toast-close"
+              onClick={triggerClose}
+              aria-label="Dismiss"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        </div>
+
+        <div className="m-toast-msg">{item.message}</div>
+
+        <div className="m-toast-timer-track" aria-hidden="true">
+          <span className="m-toast-timer-bar" />
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export const Toast = ({
+  toasts,
+  onDismiss
+}: {
+  toasts: ToastItem[]
+  onDismiss: (id: number) => void
+}): JSX.Element | null => {
+  if (!toasts.length) return null
+
+  return (
+    <div className="m-toast-stack" aria-live="polite">
+      {toasts.map((item) => (
+        <ToastCard key={item.id} item={item} onDismiss={onDismiss} />
+      ))}
     </div>
   )
 }

@@ -78,19 +78,57 @@ function setupAutoUpdater(mainWindow: BrowserWindow) {
 // 🖥️ 窗口创建与初始化
 // ==========================================
 function createWindow(): void {
-  // 创建浏览器窗口
+  // 创建浏览器窗口（无边框工业终端外壳）
   const mainWindow = new BrowserWindow({
-    width: 1200,
-    height: 800,
-    minWidth: 1000,
-    minHeight: 600,
+    width: 1280,
+    height: 820,
+    minWidth: 1060,
+    minHeight: 660,
     show: false,
+    frame: false,
+    backgroundColor: '#0a0c0b',
     autoHideMenuBar: true,
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
       contextIsolation: true
+    }
+  })
+
+  // 自定义标题栏窗口控制 IPC
+  ipcMain.removeHandler('window-minimize')
+  ipcMain.removeHandler('window-toggle-maximize')
+  ipcMain.removeHandler('window-close')
+  ipcMain.removeHandler('window-is-maximized')
+
+  ipcMain.handle('window-minimize', () => {
+    if (!mainWindow.isDestroyed()) mainWindow.minimize()
+  })
+  ipcMain.handle('window-toggle-maximize', () => {
+    if (mainWindow.isDestroyed()) return false
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize()
+      return false
+    }
+    mainWindow.maximize()
+    return true
+  })
+  ipcMain.handle('window-close', () => {
+    if (!mainWindow.isDestroyed()) mainWindow.close()
+  })
+  ipcMain.handle('window-is-maximized', () => {
+    return !mainWindow.isDestroyed() && mainWindow.isMaximized()
+  })
+
+  mainWindow.on('maximize', () => {
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window-maximized-changed', true)
+    }
+  })
+  mainWindow.on('unmaximize', () => {
+    if (!mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('window-maximized-changed', false)
     }
   })
 

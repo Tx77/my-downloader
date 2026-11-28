@@ -120,6 +120,20 @@ const api = {
   updateYtdlp: () => ipcRenderer.invoke('update-ytdlp'),
   restartApp: () => ipcRenderer.invoke('restart-app'),
 
+  // 自定义无边框窗口控制
+  windowMinimize: () => ipcRenderer.invoke('window-minimize'),
+  windowToggleMaximize: () => ipcRenderer.invoke('window-toggle-maximize'),
+  windowClose: () => ipcRenderer.invoke('window-close'),
+  windowIsMaximized: () => ipcRenderer.invoke('window-is-maximized'),
+  onWindowMaximizedChange: (callback: (isMaximized: boolean) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, isMaximized: boolean) =>
+      callback(isMaximized)
+    ipcRenderer.on('window-maximized-changed', handler)
+    return () => {
+      ipcRenderer.removeListener('window-maximized-changed', handler)
+    }
+  },
+
   onYtdlpUpdateProgress: (callback: (data: { text: string }) => void) => {
     ipcRenderer.removeAllListeners('ytdlp-update-progress')
     ipcRenderer.on('ytdlp-update-progress', (_event, data) => callback(data))

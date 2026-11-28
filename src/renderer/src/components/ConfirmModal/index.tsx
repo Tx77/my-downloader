@@ -1,5 +1,5 @@
-import { useState, useEffect, useMemo } from 'react'
-import { X, Film, Music, Captions } from 'lucide-react'
+import { useState, useEffect, useMemo, useCallback, JSX } from 'react'
+import { X } from 'lucide-react'
 import './index.css'
 
 interface Format {
@@ -42,17 +42,26 @@ interface ConfirmModalProps {
   onConfirm: (payload: { formatId: string | null; subtitleOptions: SubtitleOptions }) => void
   data: VideoData | null
   mode: 'video' | 'audio'
+  savePath?: string
 }
 
 const preferredLangs = ['zh-Hans', 'zh-CN', 'zh', 'zh-Hant', 'en']
 
-export function ConfirmModal({ isOpen, onClose, onConfirm, data, mode }: ConfirmModalProps) {
+export function ConfirmModal({
+  isOpen,
+  onClose,
+  onConfirm,
+  data,
+  mode,
+  savePath
+}: ConfirmModalProps): JSX.Element | null {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [subtitleMode, setSubtitleMode] = useState<SubtitleOptions['mode']>('none')
   const [subtitleFormat, setSubtitleFormat] = useState<SubtitleOptions['format']>('srt')
   const [includeManual, setIncludeManual] = useState(true)
   const [includeAuto, setIncludeAuto] = useState(true)
   const [selectedLangs, setSelectedLangs] = useState<string[]>([])
+  const [showAllLangs, setShowAllLangs] = useState(false)
 
   const formatsToShow = useMemo(() => {
     if (!data?.formats) return []
@@ -63,6 +72,11 @@ export function ConfirmModal({ isOpen, onClose, onConfirm, data, mode }: Confirm
       return f.vcodec !== 'none'
     })
   }, [data, mode])
+
+  const selectedFormat = useMemo(
+    () => formatsToShow.find((f) => f.format_id === selectedId) || formatsToShow[0] || null,
+    [formatsToShow, selectedId]
+  )
 
   const subtitleTracks = useMemo(() => data?.subtitles || [], [data])
   const subtitleLangs = useMemo(() => {
@@ -91,6 +105,7 @@ export function ConfirmModal({ isOpen, onClose, onConfirm, data, mode }: Confirm
     setSubtitleFormat('srt')
     setIncludeManual(true)
     setIncludeAuto(true)
+    setShowAllLangs(false)
 
     const defaults = preferredLangs.filter((lang) => subtitleLangs.includes(lang))
     setSelectedLangs(defaults.length ? defaults.slice(0, 2) : subtitleLangs.slice(0, 2))
@@ -102,15 +117,7 @@ export function ConfirmModal({ isOpen, onClose, onConfirm, data, mode }: Confirm
     }
   }, [hasSubtitleTracks, subtitleMode])
 
-  if (!isOpen || !data) return null
-
-  const toggleLang = (lang: string) => {
-    setSelectedLangs((prev) =>
-      prev.includes(lang) ? prev.filter((item) => item !== lang) : [...prev, lang]
-    )
-  }
-
-  const handleConfirm = () => {
+  const handleConfirm = useCallback(() => {
     const languages = selectedLangs.length ? selectedLangs : preferredLangs
     const shouldIncludeManual = includeManual || !includeAuto
     const safeSubtitleMode = hasSubtitleTracks ? subtitleMode : 'none'
@@ -124,189 +131,274 @@ export function ConfirmModal({ isOpen, onClose, onConfirm, data, mode }: Confirm
         includeManual: shouldIncludeManual
       }
     })
+  }, [
+    selectedLangs,
+    includeManual,
+    includeAuto,
+    hasSubtitleTracks,
+    subtitleMode,
+    formatsToShow.length,
+    selectedId,
+    subtitleFormat,
+    onConfirm
+  ])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        onClose()
+      } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault()
+        handleConfirm()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [isOpen, onClose, handleConfirm])
+
+  if (!isOpen || !data) return null
+
+  const toggleLang = (lang: string) => {
+    setSelectedLangs((prev) =>
+      prev.includes(lang) ? prev.filter((item) => item !== lang) : [...prev, lang]
+    )
   }
+
+  const codecBadge = selectedFormat
+    ? `${selectedFormat.resolution} // ${(
+        (mode === 'audio' ? selectedFormat.acodec : selectedFormat.vcodec) ||
+        selectedFormat.ext ||
+        ''
+      )
+        .split('.')[0]
+        .toUpperCase()}`
+    : mode === 'audio'
+      ? 'AUDIO // BEST'
+      : 'VIDEO // BEST'
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-content" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <h3 className="modal-title">{mode === 'video' ? '确认视频下载' : '确认音频下载'}</h3>
-          <button className="close-btn" onClick={onClose} title="关闭">
-            <X size={20} />
-          </button>
-        </div>
+      <div className="modal-content modal-ingest" onClick={(e) => e.stopPropagation()}>
+        {/* 4 Inner Corner L-Reticles */}
+        <span className="m-reticle tl" aria-hidden="true" />
+        <span className="m-reticle tr" aria-hidden="true" />
+        <span className="m-reticle bl" aria-hidden="true" />
+        <span className="m-reticle br" aria-hidden="true" />
 
-        <div className="video-info">
-          <img
-            src={data.thumbnail}
-            alt={data.title}
-            className="thumbnail"
-            referrerPolicy="no-referrer"
-          />
-          <div className="info-text">
-            <h4 className="video-title" title={data.title}>
-              {data.title}
-            </h4>
-            <div className="video-meta">
-              <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                {mode === 'video' ? <Film size={14} /> : <Music size={14} />}
-                {mode === 'video' ? '视频' : '音频'}
-              </span>
-              <span>时长: {data.duration}</span>
+        {/* === Top Header === */}
+        <div className="ingest-header">
+          <div className="ingest-header-left">
+            <span className="modal-code">SYS.DL // INGEST_CONFIRMATION</span>
+            <h3 className="ingest-title">
+              {mode === 'video' ? 'DOWNLOAD CONFIRMATION' : 'AUDIO INGEST CONFIRMATION'}
+            </h3>
+            <div className="ingest-target" title={data.title}>
+              TARGET: {data.title}
             </div>
+          </div>
+
+          <div className="ingest-header-right">
+            <div className="ingest-size-block">
+              <span className="ingest-size-val">
+                {selectedFormat?.filesize || 'AUTO'}
+              </span>
+              <span className="ingest-dur-val">{data.duration || '--:--'}</span>
+            </div>
+            <button
+              type="button"
+              className="close-btn"
+              onClick={onClose}
+              title="关闭 [ESC]"
+              aria-label="Close"
+            >
+              <X size={15} />
+            </button>
           </div>
         </div>
 
-        {subtitleMode !== 'subtitle-only' && (
-          <>
-            <div className="format-section-title">选择画质 / 格式</div>
+        {/* === Two-Column Body (16:9 HUD Thumbnail + Parameters) === */}
+        <div className="ingest-body">
+          {/* Left: 16:9 Visual Preview with HUD Overlay */}
+          <div className="ingest-preview-col">
+            <div className="ingest-thumb-frame">
+              <img
+                src={data.thumbnail}
+                alt={data.title}
+                className="ingest-thumb-img"
+                referrerPolicy="no-referrer"
+              />
+              {data.duration && (
+                <span className="thumb-hud tl">{data.duration}</span>
+              )}
+              <span className="thumb-hud bl">[{codecBadge}]</span>
+              <span className="thumb-hud br">{mode === 'audio' ? 'AUDIO' : '16:9'}</span>
+            </div>
+          </div>
 
-            <div className="format-list">
-              {formatsToShow.length > 0 ? (
-                formatsToShow.map((format) => (
-                  <label
-                    key={format.format_id}
-                    className={`format-item ${selectedId === format.format_id ? 'selected' : ''}`}
-                  >
+          {/* Right: Format + Subtitles + Output Path */}
+          <div className="ingest-config-col">
+            {subtitleMode !== 'subtitle-only' && (
+              <div className="ingest-section">
+                <div className="format-section-title">FORMAT / RESOLUTION</div>
+                <div className="format-list">
+                  {formatsToShow.length > 0 ? (
+                    formatsToShow.map((format) => {
+                      const isSelected = selectedId === format.format_id
+                      const codecShort = (
+                        (mode === 'audio' ? format.acodec : format.vcodec) || ''
+                      )
+                        .split('.')[0]
+                        .toUpperCase()
+                      return (
+                        <label
+                          key={format.format_id}
+                          className={`format-item ${isSelected ? 'selected' : ''}`}
+                        >
+                          <input
+                            type="radio"
+                            name="format"
+                            checked={isSelected}
+                            onChange={() => setSelectedId(format.format_id)}
+                          />
+                          <span className="format-radio-box" aria-hidden="true">
+                            {isSelected ? '■' : ''}
+                          </span>
+                          <div className="format-details">
+                            <span className="format-resolution">
+                              {format.resolution} — {format.ext.toUpperCase()}
+                              {codecShort && codecShort !== 'NONE' ? ` (${codecShort})` : ''}
+                            </span>
+                            <span className="format-size">~ {format.filesize || 'AUTO'}</span>
+                          </div>
+                        </label>
+                      )
+                    })
+                  ) : (
+                    <div className="format-empty">
+                      未检测到可选分辨率，将使用默认最佳质量下载。
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="ingest-section">
+              <div className="subtitle-header-row">
+                <span className="format-section-title" style={{ marginBottom: 0 }}>
+                  SUBTITLES LANGUAGE
+                </span>
+                <div className="subtitle-mode-inline">
+                  {[
+                    { value: 'none', label: '关闭' },
+                    { value: 'with-media', label: '同下' },
+                    { value: 'subtitle-only', label: '仅字幕' }
+                  ].map((item) => (
+                    <button
+                      key={item.value}
+                      type="button"
+                      className={`sub-mode-pill ${subtitleMode === item.value ? 'selected' : ''}`}
+                      disabled={!hasSubtitleTracks && item.value !== 'none'}
+                      onClick={() => setSubtitleMode(item.value as SubtitleOptions['mode'])}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {hasSubtitleTracks ? (
+                <div className={`subtitle-lang-list ${showAllLangs ? 'expanded' : ''}`}>
+                  {(showAllLangs ? subtitleLangs : subtitleLangs.slice(0, 10)).map((lang) => {
+                    const active = subtitleMode !== 'none' && selectedLangs.includes(lang)
+                    return (
+                      <button
+                        key={lang}
+                        type="button"
+                        className={`subtitle-lang ${active ? 'selected' : ''}`}
+                        onClick={() => {
+                          if (subtitleMode === 'none') setSubtitleMode('with-media')
+                          toggleLang(lang)
+                        }}
+                      >
+                        [{lang.toUpperCase()}]
+                      </button>
+                    )
+                  })}
+                  {subtitleLangs.length > 10 && (
+                    <button
+                      type="button"
+                      className="subtitle-lang more-toggle"
+                      onClick={() => setShowAllLangs((v) => !v)}
+                    >
+                      {showAllLangs ? '[收起]' : `[+${subtitleLangs.length - 10} 更多]`}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="subtitle-empty">未检测到可用外挂字幕</div>
+              )}
+
+              {subtitleMode !== 'none' && hasSubtitleTracks && (
+                <div className="subtitle-extra-row">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={includeManual}
+                      onChange={(e) => setIncludeManual(e.target.checked)}
+                    />
+                    官方字幕
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={includeAuto}
+                      onChange={(e) => setIncludeAuto(e.target.checked)}
+                    />
+                    自动字幕
+                  </label>
+                  <span className="sub-sep">|</span>
+                  <label>
                     <input
                       type="radio"
-                      name="format"
-                      checked={selectedId === format.format_id}
-                      onChange={() => setSelectedId(format.format_id)}
+                      name="subtitle-format"
+                      checked={subtitleFormat === 'srt'}
+                      onChange={() => setSubtitleFormat('srt')}
                     />
-                    <div className="format-details">
-                      <span className="format-resolution">{format.resolution}</span>
-
-                      <div className="format-meta">
-                        <span>{format.filesize}</span>
-                        <span style={{ textTransform: 'uppercase' }}>{format.ext}</span>
-
-                        {format.vcodec && format.vcodec !== 'none' && (
-                          <span
-                            title={format.vcodec}
-                            style={{
-                              maxWidth: 60,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap'
-                            }}
-                          >
-                            {format.vcodec.split('.')[0]}
-                          </span>
-                        )}
-                      </div>
-                    </div>
+                    SRT
                   </label>
-                ))
-              ) : (
-                <div style={{ color: 'var(--text-secondary)', fontSize: 13, padding: 12 }}>
-                  未检测到可选分辨率，将使用默认最佳质量下载。
+                  <label>
+                    <input
+                      type="radio"
+                      name="subtitle-format"
+                      checked={subtitleFormat === 'vtt'}
+                      onChange={() => setSubtitleFormat('vtt')}
+                    />
+                    VTT
+                  </label>
                 </div>
               )}
             </div>
-          </>
-        )}
 
-        <div className="subtitle-panel">
-          <div className="subtitle-title">
-            <Captions size={16} />
-            <span>字幕</span>
+            {savePath && (
+              <div className="ingest-section">
+                <div className="format-section-title">OUTPUT LOCATION</div>
+                <div className="ingest-path-box" title={savePath}>
+                  {savePath}
+                </div>
+              </div>
+            )}
           </div>
-
-          <div className="subtitle-mode-row">
-            {[
-              { value: 'none', label: '不下载' },
-              { value: 'with-media', label: '同时下载' },
-              { value: 'subtitle-only', label: '仅字幕' }
-            ].map((item) => (
-              <label
-                key={item.value}
-                className={`subtitle-mode ${subtitleMode === item.value ? 'selected' : ''} ${
-                  !hasSubtitleTracks && item.value !== 'none' ? 'disabled' : ''
-                }`}
-              >
-                <input
-                  type="radio"
-                  name="subtitle-mode"
-                  checked={subtitleMode === item.value}
-                  disabled={!hasSubtitleTracks && item.value !== 'none'}
-                  onChange={() => setSubtitleMode(item.value as SubtitleOptions['mode'])}
-                />
-                <span>{item.label}</span>
-              </label>
-            ))}
-          </div>
-
-          {subtitleMode !== 'none' && (
-            <div className="subtitle-options">
-              <div className="subtitle-check-row">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={includeManual}
-                    onChange={(e) => setIncludeManual(e.target.checked)}
-                  />
-                  官方字幕
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={includeAuto}
-                    onChange={(e) => setIncludeAuto(e.target.checked)}
-                  />
-                  自动字幕
-                </label>
-              </div>
-
-              <div className="subtitle-check-row">
-                <label>
-                  <input
-                    type="radio"
-                    name="subtitle-format"
-                    checked={subtitleFormat === 'srt'}
-                    onChange={() => setSubtitleFormat('srt')}
-                  />
-                  SRT
-                </label>
-                <label>
-                  <input
-                    type="radio"
-                    name="subtitle-format"
-                    checked={subtitleFormat === 'vtt'}
-                    onChange={() => setSubtitleFormat('vtt')}
-                  />
-                  VTT
-                </label>
-              </div>
-
-              <div className="subtitle-lang-list">
-                {subtitleLangs.length > 0 ? (
-                  subtitleLangs.map((lang) => (
-                    <button
-                      key={lang}
-                      type="button"
-                      className={`subtitle-lang ${selectedLangs.includes(lang) ? 'selected' : ''}`}
-                      onClick={() => toggleLang(lang)}
-                    >
-                      {lang}
-                    </button>
-                  ))
-                ) : (
-                  <span className="subtitle-empty">
-                    未检测到可下载字幕。B 站弹幕不是字幕，不能用于访谈整理。
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
         </div>
 
+        {/* === Footer Actions === */}
         <div className="modal-actions">
-          <button className="modal-btn cancel" onClick={onClose}>
-            取消
+          <button type="button" className="modal-btn confirm" onClick={handleConfirm}>
+            START DOWNLOAD [ ENTER ]
           </button>
-          <button className="modal-btn confirm" onClick={handleConfirm}>
-            开始下载
+          <button type="button" className="modal-btn cancel" onClick={onClose}>
+            CANCEL [ ESC ]
           </button>
         </div>
       </div>

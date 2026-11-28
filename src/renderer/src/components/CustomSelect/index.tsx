@@ -1,8 +1,8 @@
 import { useState, useRef, useEffect } from 'react'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Check } from 'lucide-react'
 import './index.css'
 
-interface Option {
+export interface SelectOption {
   value: string
   label: string
 }
@@ -10,14 +10,23 @@ interface Option {
 interface CustomSelectProps {
   value: string
   onChange: (val: any) => void
-  options: Option[]
+  options: SelectOption[]
+  disabled?: boolean
+  size?: 'sm' | 'md'
+  placeholder?: string
 }
 
-export function CustomSelect({ value, onChange, options }: CustomSelectProps) {
+export function CustomSelect({
+  value,
+  onChange,
+  options,
+  disabled = false,
+  size = 'md',
+  placeholder = '请选择'
+}: CustomSelectProps) {
   const [isOpen, setIsOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
 
-  // 点击外部关闭下拉
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
@@ -28,37 +37,47 @@ export function CustomSelect({ value, onChange, options }: CustomSelectProps) {
     return () => document.removeEventListener('mousedown', handleClickOutside)
   }, [])
 
-  const selectedLabel = options.find((o) => o.value === value)?.label || value
+  const selectedLabel = options.find((o) => o.value === value)?.label || (value || placeholder)
 
   return (
-    <div className="custom-select-container" ref={containerRef}>
-      {/* 触发器 */}
-      <div className="select-trigger" onClick={() => setIsOpen(!isOpen)}>
-        <span>{selectedLabel}</span>
+    <div
+      className={`custom-select-container size-${size} ${disabled ? 'disabled' : ''} ${isOpen ? 'open' : ''}`}
+      ref={containerRef}
+    >
+      <button
+        type="button"
+        className="select-trigger"
+        onClick={() => !disabled && setIsOpen(!isOpen)}
+        disabled={disabled}
+      >
+        <span className="select-trigger-label">{selectedLabel}</span>
         <ChevronDown
-          size={16}
+          size={14}
+          className="select-chevron"
           style={{
-            transform: isOpen ? 'rotate(180deg)' : 'rotate(0)',
-            transition: 'transform 0.2s'
+            transform: isOpen ? 'rotate(180deg)' : 'rotate(0deg)'
           }}
         />
-      </div>
+      </button>
 
-      {/* 下拉菜单 (只在 isOpen 为 true 时显示) */}
-      {isOpen && (
+      {isOpen && !disabled && (
         <div className="select-dropdown">
-          {options.map((option) => (
-            <div
-              key={option.value}
-              className={`select-option ${option.value === value ? 'selected' : ''}`}
-              onClick={() => {
-                onChange(option.value)
-                setIsOpen(false)
-              }}
-            >
-              {option.label}
-            </div>
-          ))}
+          {options.map((option) => {
+            const isSelected = option.value === value
+            return (
+              <div
+                key={option.value}
+                className={`select-option ${isSelected ? 'selected' : ''}`}
+                onClick={() => {
+                  onChange(option.value)
+                  setIsOpen(false)
+                }}
+              >
+                <span className="select-option-label">{option.label}</span>
+                {isSelected && <Check size={13} className="select-option-check" />}
+              </div>
+            )
+          })}
         </div>
       )}
     </div>

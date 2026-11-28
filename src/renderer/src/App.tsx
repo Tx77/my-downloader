@@ -2,15 +2,8 @@ import { useState, useEffect, useRef, JSX } from 'react'
 import {
   Download,
   FolderOpen,
-  FileSearch,
   Music2,
   Link2,
-  Terminal,
-  Settings,
-  CheckCircle2,
-  AlertCircle,
-  Clock,
-  X,
   Trash2,
   Film,
   Captions,
@@ -18,12 +11,15 @@ import {
   Copy,
   CheckSquare,
   RefreshCw,
-  RotateCw
+  RotateCw,
+  ClipboardPaste,
+  SlidersHorizontal,
+  ShieldCheck,
+  Sparkles
 } from 'lucide-react'
 import './assets/base.css'
 import './assets/App.css'
-import { Toast } from './components/Toast'
-import { CustomSelect } from './components/CustomSelect'
+import { Toast, type ToastItem } from './components/Toast'
 import { ConfirmModal, type SubtitleOptions } from './components/ConfirmModal'
 import {
   ConfirmHlsModal,
@@ -33,6 +29,7 @@ import {
 import { ConfirmDeleteModal, type DeleteMode } from './components/ConfirmDeleteModal'
 import { CookieManager } from './components/CookieManager'
 import { VideoAnalysisPanel } from './components/VideoAnalysisPanel'
+import { WindowTitleBar, TacticalSwitchNav, GridJoint } from './components/MarathonHud'
 
 interface DownloadTask {
   id: string
@@ -41,21 +38,20 @@ interface DownloadTask {
   status: 'queued' | 'downloading' | 'completed' | 'error' | 'canceled'
   percent: number
   totalSize: string
+  downloadedSize?: string
+  speed?: string
+  speedMb?: number
+  eta?: string
   formatId: string | null
   isAudioOnly: boolean
   savePath: string
   ext: string
   log: string
-
-  // ✅ 新增：记录真实落盘路径（含 .part / 合并后的 mp4 / 中间文件）
   files: string[]
   subtitleOptions?: SubtitleOptions
-
-  // 🔎 HLS 嗅探兜底任务（yt-dlp 无 extractor 时走这条路）
   kind?: 'ytdlp' | 'hls'
   m3u8Url?: string
   referer?: string
-  /** HLS 任务：嗅探时拿到的总时长（秒），下载后用来校验是否被截断 */
   durationSec?: number
 }
 
@@ -69,10 +65,41 @@ interface SubtitleSegment {
   speakerSource?: 'detected' | 'manual' | 'ai' | 'unknown'
 }
 
-/**
- * 统一容量单位：yt-dlp 会吐 "102.1MiB" / "1.5GiB" / "800KiB" 这种，
- * 界面上一律换算成 MB 显示（HLS 走 ffmpeg 的那条路径本来就已经是 MB，换算后不变）。
- */
+type ActiveView = 'downloads' | 'analysis' | 'interview' | 'settings'
+type DownloadFilter = 'all' | 'active' | 'completed'
+
+const SEGMENTS_COUNT = 44
+const SPEC_HEIGHTS = [35, 65, 45, 85, 55, 95, 40, 75, 60, 90, 50, 70, 35, 80, 55, 65, 45, 75]
+
+function speedTextToMb(raw: string): number {
+  if (!raw) return 0
+  const m = raw.match(/([\d.]+)\s*([KMGT])?i?B\/s/i)
+  if (!m) return 0
+  const val = parseFloat(m[1])
+  if (isNaN(val)) return 0
+  const unit = (m[2] || '').toUpperCase()
+  if (!unit) return val / (1024 * 1024)
+  const mult = unit === 'K' ? 1 / 1024 : unit === 'M' ? 1 : unit === 'G' ? 1024 : 1024 * 1024
+  return val * mult
+}
+
+function formatSpeed(mbPerSec: number): string {
+  if (!mbPerSec || mbPerSec <= 0) return '0.0 KB/s'
+  if (mbPerSec < 1) return `${(mbPerSec * 1024).toFixed(1)} KB/s`
+  return `${mbPerSec.toFixed(1)} MB/s`
+}
+
+function sanitizeDisplayUnits(text: string): string {
+  if (!text) return text
+  return text
+    .replace(/KiB\/s/gi, 'KB/s')
+    .replace(/MiB\/s/gi, 'MB/s')
+    .replace(/GiB\/s/gi, 'GB/s')
+    .replace(/KiB/gi, 'KB')
+    .replace(/MiB/gi, 'MB')
+    .replace(/GiB/gi, 'GB')
+}
+
 function sizeTextToMb(raw: string): number {
   if (!raw) return 0
   const m = raw.match(/^\s*~?\s*([\d.]+)\s*([KMGT])i?B\s*$/i)
@@ -84,17 +111,67 @@ function sizeTextToMb(raw: string): number {
   return value * mult
 }
 
-/** MB 数值 → 展示文本，统一成 "102.1 MB" */
 function mbToText(mb: number): string {
   if (!mb || mb <= 0) return ''
   return mb < 0.1 ? '<0.1 MB' : `${mb.toFixed(1)} MB`
 }
 
-/** 把大小文本规范化为 MB 文本（解析不出来则原样返回） */
 function toMb(raw: string): string {
   if (!raw) return raw
   const mb = sizeTextToMb(raw)
   return mb > 0 ? mbToText(mb) : raw
+}
+
+function detectPlatform(rawUrl: string): string | null {
+  const lower = rawUrl.trim().toLowerCase()
+  if (!lower) return null
+  if (lower.includes('bilibili.com') || lower.includes('b23.tv')) return 'BILIBILI'
+  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'YOUTUBE'
+  if (/^https?:\/\//.test(lower)) return 'WEB / HLS'
+  return null
+}
+
+const VIEW_META: Record<ActiveView, { num: string; title: string; sub: string }> = {
+  downloads: { num: '01', title: 'DOWNLOADS', sub: 'MEDIA INGESTION // QUEUE ENGINE' },
+  analysis: { num: '02', title: 'ANALYSIS', sub: 'ASR + LLM // DEEP WORKBENCH' },
+  interview: { num: '03', title: 'INTERVIEW', sub: 'SUBTITLE TIMELINE // SPEAKER MAP' },
+  settings: { num: '04', title: 'CONFIG', sub: 'SYSTEM CONTROL // PARAMETERS' }
+}
+
+function SegmentedProgress({
+  percent,
+  status
+}: {
+  percent: number
+  status: DownloadTask['status']
+}): JSX.Element {
+  const clamped = Math.min(100, Math.max(0, percent || 0))
+  const filledCount = Math.round((clamped / 100) * SEGMENTS_COUNT)
+  const isDownloading = status === 'downloading'
+
+  return (
+    <div className={`seg-progress-box ${isDownloading ? 'active' : ''} status-${status}`}>
+      <span className="seg-pct">{clamped.toFixed(1)}%</span>
+      <span className="seg-bracket">[</span>
+      <div className="seg-track">
+        {Array.from({ length: SEGMENTS_COUNT }).map((_, i) => {
+          const isFilled = i < filledCount
+          const isLeading = isDownloading && i === Math.min(filledCount, SEGMENTS_COUNT - 1)
+          let cls = 'seg-block'
+          if (isLeading) cls += ' leading'
+          else if (isFilled) {
+            cls += ' filled'
+            if (status === 'completed') cls += ' completed'
+            else if (status === 'error' || status === 'canceled') cls += ' error'
+          } else {
+            cls += ' empty-dot'
+          }
+          return <span key={i} className={cls} />
+        })}
+      </div>
+      <span className="seg-bracket">]</span>
+    </div>
+  )
 }
 
 function App(): JSX.Element {
@@ -107,28 +184,47 @@ function App(): JSX.Element {
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [videoData, setVideoData] = useState<any>(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success', id: 0 })
-  const [tab, setTab] = useState<'all' | 'active' | 'completed' | 'interview' | 'analysis'>('all')
+  const [toasts, setToasts] = useState<ToastItem[]>([])
+  const toastSeqRef = useRef(0)
+
+  const [view, setView] = useState<ActiveView>('downloads')
+  const [downloadFilter, setDownloadFilter] = useState<DownloadFilter>('all')
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [analysisIncomingUrl, setAnalysisIncomingUrl] = useState<{ url: string; ts: number } | null>(
+    null
+  )
 
   const [tasks, setTasks] = useState<DownloadTask[]>([])
-
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
 
-  // 🔎 HLS 嗅探结果的确认弹窗
   const [hlsData, setHlsData] = useState<HlsSniffData | null>(null)
   const [isHlsModalOpen, setIsHlsModalOpen] = useState(false)
 
   const [globalLogs, setGlobalLogs] = useState<string[]>([])
   const [ytdlpUpdating, setYtdlpUpdating] = useState(false)
-  const [ytdlpUpdateResult, setYtdlpUpdateResult] = useState<{ success: boolean; version?: string; message: string } | null>(null)
+  const [ytdlpUpdateResult, setYtdlpUpdateResult] = useState<{
+    success: boolean
+    version?: string
+    message: string
+  } | null>(null)
   const [restartNote, setRestartNote] = useState('')
   const logEndRef = useRef<HTMLDivElement>(null)
   const persistTimerRef = useRef<any>(null)
   const tasksLoadedRef = useRef(false)
-  /** 每个任务见过的最大单流大小（MB），避免分轨下载时显示成音频大小 */
   const maxStreamMbRef = useRef<Record<string, number>>({})
-  /** 每个任务最后一个非临时文件路径，用于完成后读取真实大小 */
   const lastFileRef = useRef<Record<string, string>>({})
+  const progressTrackRef = useRef<
+    Record<
+      string,
+      {
+        streamIndex: number
+        lastRawPct: number
+        lastMappedPct: number
+        isSubtitlePhase: boolean
+        isMerging: boolean
+      }
+    >
+  >({})
 
   const [deleteTargets, setDeleteTargets] = useState<DownloadTask[]>([])
   const [deleteMode, setDeleteMode] = useState<'single' | 'bulk'>('single')
@@ -143,7 +239,6 @@ function App(): JSX.Element {
       // @ts-ignore
       const savedTasks = await window.electron.getTasks?.()
       if (Array.isArray(savedTasks) && savedTasks.length) {
-        // 重启后，未完成任务统一标记为中断
         const fixed = savedTasks.map((t) => {
           if (t.status === 'downloading' || t.status === 'queued') {
             return { ...t, status: 'error', log: '应用重启，任务中断' }
@@ -163,9 +258,7 @@ function App(): JSX.Element {
     }
     init()
 
-    // ✅ 记录真实路径
     window.electron.onFile?.(({ id, path }) => {
-      // 记住最后一个"非临时"文件：合并下载时它就是最终的 mp4
       const lower = String(path).toLowerCase()
       if (!/\.(part|ytdl|temp)$/.test(lower)) {
         lastFileRef.current[id] = path
@@ -180,21 +273,90 @@ function App(): JSX.Element {
       )
     })
 
-    // 进度：已取消的不再覆盖状态
     window.electron.onProgress(({ id, log, percent, totalSize }) => {
-      // yt-dlp 对 bestvideo+bestaudio 会分两次下载（先视频后音频），
-      // 主进程发来的 totalSize 是"最后一个流"的大小 —— 音频往往只有几 MB，
-      // 所以这里取所有流里最大的那个作为展示值，避免显示成音频大小。
+      const tracker = (progressTrackRef.current[id] ||= {
+        streamIndex: 0,
+        lastRawPct: 0,
+        lastMappedPct: 0,
+        isSubtitlePhase: false,
+        isMerging: false
+      })
+
+      let parsedRawPct: number | null = null
+      let parsedTotal: string | null = null
+      let parsedSpeedText: string | null = null
+      let parsedSpeedMb: number | null = null
+      let parsedEta: string | null = null
+
+      if (log) {
+        const lines = String(log).split(/[\r\n]+/)
+        for (const rawLine of lines) {
+          const line = rawLine.trim()
+          if (!line) continue
+
+          if (
+            /Writing video (?:subtitles|automatic captions) to:/i.test(line) ||
+            /\[download\]\s+Destination:.*\.(srt|vtt|ass|ttml)$/i.test(line)
+          ) {
+            tracker.isSubtitlePhase = true
+            continue
+          }
+
+          if (/\[download\]\s+Destination:.*\.(mp4|webm|mkv|m4a|mp3|opus|flv|ts)$/i.test(line)) {
+            if (tracker.isSubtitlePhase) {
+              tracker.isSubtitlePhase = false
+            } else if (tracker.lastRawPct > 5) {
+              tracker.streamIndex = Math.min(tracker.streamIndex + 1, 1)
+              tracker.lastRawPct = 0
+            }
+            continue
+          }
+
+          if (/\[(?:ffmpeg|Merger)\]/i.test(line) || /Merging formats into/i.test(line)) {
+            tracker.isMerging = true
+            continue
+          }
+
+          const pctMatch = line.match(/\[download\]\s+(\d{1,3}(?:\.\d+)?)%/)
+          if (pctMatch) {
+            const p = parseFloat(pctMatch[1])
+            if (!isNaN(p)) parsedRawPct = Math.min(100, Math.max(0, p))
+          }
+
+          const sizeMatch = line.match(/\bof\s+(?:~\s*)?([\d.]+\s*[KMGTP]?i?B)\b/i)
+          if (sizeMatch?.[1]) {
+            parsedTotal = sizeMatch[1].replace(/\s+/g, '')
+          }
+
+          const spdMatch = line.match(/\bat\s+([\d.]+)\s*([KMGT])?i?B\/s/i)
+          if (spdMatch) {
+            const spdMb = speedTextToMb(spdMatch[0])
+            if (spdMb > 0) {
+              parsedSpeedMb = spdMb
+              parsedSpeedText = formatSpeed(spdMb)
+            }
+          }
+
+          const etaMatch = line.match(/\bETA\s+(\d{1,2}:\d{2}(?::\d{2})?)/i)
+          if (etaMatch?.[1]) {
+            parsedEta = etaMatch[1]
+          }
+        }
+      }
+
+      const rawSizeSource = parsedTotal || totalSize
       let shownSize: string | null = null
-      if (totalSize) {
-        const mb = sizeTextToMb(totalSize)
+      let streamMb = 0
+      if (rawSizeSource) {
+        const mb = sizeTextToMb(rawSizeSource)
         if (mb > 0) {
+          streamMb = mb
           const prevMax = maxStreamMbRef.current[id] || 0
           const maxMb = Math.max(prevMax, mb)
           maxStreamMbRef.current[id] = maxMb
           shownSize = mbToText(maxMb)
         } else {
-          shownSize = toMb(totalSize)
+          shownSize = toMb(rawSizeSource)
         }
       }
 
@@ -202,51 +364,93 @@ function App(): JSX.Element {
         prev.map((t) => {
           if (t.id !== id) return t
           if (t.status === 'canceled') return t
+
+          const isDualStreamVideo =
+            !t.isAudioOnly && t.kind !== 'hls' && t.subtitleOptions?.mode !== 'subtitle-only'
+
+          let nextPercent = tracker.lastMappedPct
+          if (tracker.isMerging) {
+            nextPercent = Math.max(tracker.lastMappedPct, 99)
+          } else if (tracker.isSubtitlePhase && t.subtitleOptions?.mode !== 'subtitle-only') {
+            nextPercent = tracker.lastMappedPct
+          } else {
+            const effectiveRaw = parsedRawPct !== null ? parsedRawPct : percent
+            if (typeof effectiveRaw === 'number' && !isNaN(effectiveRaw)) {
+              if (
+                isDualStreamVideo &&
+                tracker.streamIndex === 0 &&
+                tracker.lastRawPct >= 90 &&
+                effectiveRaw < tracker.lastRawPct - 20
+              ) {
+                tracker.streamIndex = 1
+              }
+              tracker.lastRawPct = effectiveRaw
+
+              const mapped = isDualStreamVideo
+                ? tracker.streamIndex === 0
+                  ? effectiveRaw * 0.85
+                  : 85 + effectiveRaw * 0.13
+                : Math.min(99.5, effectiveRaw)
+
+              nextPercent = Math.max(tracker.lastMappedPct, Math.min(99.5, mapped))
+            }
+          }
+          tracker.lastMappedPct = nextPercent
+
+          const downloadedSize =
+            streamMb > 0 && parsedRawPct !== null
+              ? mbToText((streamMb * parsedRawPct) / 100)
+              : t.downloadedSize
+
           return {
             ...t,
-            percent,
+            percent: nextPercent,
             totalSize: shownSize || t.totalSize,
-            log,
+            downloadedSize,
+            speed: parsedSpeedText || t.speed,
+            speedMb: parsedSpeedMb !== null ? parsedSpeedMb : t.speedMb,
+            eta: parsedEta || t.eta,
+            log: tracker.isMerging ? 'MERGING // 音视频合成中...' : sanitizeDisplayUnits(log),
             status: 'downloading'
           }
         })
       )
 
       if (log && log.trim()) {
-        setGlobalLogs((prev) => [...prev, log].slice(-50))
+        setGlobalLogs((prev) => [...prev, log].slice(-100))
       }
-      logEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     })
 
-    // 完成：已取消的不再覆盖
     // @ts-ignore
     window.electron.onComplete(({ id, code, error }) => {
       setTasks((prev) =>
         prev.map((t) => {
           if (t.id === id) {
             const ok = code === 0
-
-            // 🔥 修复逻辑：如果是“计算中...”或“等待中...”，则强制改为“已完成”或保持原样
             let finalSize = t.totalSize
             if (ok) {
               if (t.totalSize === '计算中...' || t.totalSize === '等待中...') {
-                finalSize = '未知大小' // 或者可以直接显示 '已完成'
+                finalSize = '未知大小'
               }
             }
-
             return {
               ...t,
               status: ok ? 'completed' : 'error',
               percent: ok ? 100 : t.percent,
-              totalSize: finalSize, // 使用修正后的大小
-              log: ok ? '下载成功' : error ? `❌ 错误: ${error}` : t.log.startsWith('❌') ? t.log : '下载失败'
+              totalSize: finalSize,
+              log: ok
+                ? '下载成功'
+                : error
+                  ? `错误: ${error}`
+                  : t.log.startsWith('错误:') || t.log.startsWith('❌')
+                    ? t.log
+                    : '下载失败'
             }
           }
           return t
         })
       )
 
-      // ✅ 完成后用磁盘上的真实文件大小校正显示值（合并下载最准）
       if (code === 0) {
         const finalPath = lastFileRef.current[id]
         if (finalPath && window.electron.getFileSize) {
@@ -264,31 +468,29 @@ function App(): JSX.Element {
         }
       }
       delete maxStreamMbRef.current[id]
+      delete progressTrackRef.current[id]
     })
 
-    // 错误
     window.electron.onError(({ id, error }) => {
       setTasks((prev) =>
         prev.map((t) => {
           if (t.id !== id) return t
           if (t.status === 'canceled') return t
-          return { ...t, status: 'error', log: `❌ 错误: ${error}` }
+          return { ...t, status: 'error', log: `错误: ${error}` }
         })
       )
-      showToastMsg('任务下载失败，请检查日志', 'error')
+      showToastMsg('任务下载失败，请展开底部终端查看日志', 'error')
     })
 
-    // ✅ 取消确认（并提示清理了多少 .part）
     window.electron.onCanceled(({ id, removed }) => {
       setTasks((prev) =>
         prev.map((t) => (t.id === id ? { ...t, status: 'canceled', log: '任务已取消' } : t))
       )
       if (removed > 0) {
-        setGlobalLogs((prev) => [...prev, `🧹 已清理临时文件: ${removed} 个`].slice(-50))
+        setGlobalLogs((prev) => [...prev, `已清理临时文件: ${removed} 个`].slice(-100))
       }
     })
 
-    // yt-dlp 更新进度
     window.electron.onYtdlpUpdateProgress(({ text }) => {
       setGlobalLogs((prev) => [...prev, text.trim()].slice(-100))
     })
@@ -298,7 +500,12 @@ function App(): JSX.Element {
     }
   }, [])
 
-  // ✅ 新增：tasks 变化时持久化（单独一个 useEffect）
+  useEffect(() => {
+    if (terminalOpen) {
+      logEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [globalLogs, terminalOpen])
+
   useEffect(() => {
     if (!window.electron.setTasks) return
     if (!tasksLoadedRef.current) return
@@ -313,7 +520,6 @@ function App(): JSX.Element {
     }
   }, [tasks])
 
-  // --- 调度器 ---
   useEffect(() => {
     const activeCount = tasks.filter((t) => t.status === 'downloading').length
     const nextTask = tasks.find((t) => t.status === 'queued')
@@ -331,13 +537,12 @@ function App(): JSX.Element {
               ...t,
               status: 'downloading',
               log: '正在连接...',
-              totalSize: '计算中...' // 确保开始时重置
+              totalSize: '计算中...'
             }
           : t
       )
     )
 
-    // 🔎 HLS 嗅探任务：交给 ffmpeg，事件走同一套 download-* 通道
     if (task.kind === 'hls' && task.m3u8Url) {
       window.electron.startDownloadHls({
         id: task.id,
@@ -363,54 +568,75 @@ function App(): JSX.Element {
   }
 
   const showToastMsg = (msg: string, type: 'success' | 'error' = 'success') => {
-    // id 每次都变，保证连续弹出相同文案时计时器也能重新计时
-    setToast({ show: true, message: msg, type: type as any, id: Date.now() })
+    const id = Date.now() * 1000 + (++toastSeqRef.current % 1000)
+    setToasts((prev) => [{ id, message: msg, type }, ...prev].slice(0, 3))
+  }
+
+  const dismissToast = (id: number) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id))
+  }
+
+  const handlePasteUrl = async () => {
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text?.trim()) {
+        setUrl(text.trim())
+        showToastMsg('已粘贴剪贴板链接')
+      }
+    } catch {
+      showToastMsg('无法读取剪贴板', 'error')
+    }
+  }
+
+  const handleSendToAnalysis = (targetUrl: string) => {
+    const cleaned = targetUrl.trim()
+    if (!cleaned) {
+      showToastMsg('请先填写视频链接', 'error')
+      return
+    }
+    setAnalysisIncomingUrl({ url: cleaned, ts: Date.now() })
+    setView('analysis')
+    showToastMsg('已载入视频分析工作台')
   }
 
   const handleAnalyze = async () => {
-    if (!url) return showToastMsg('请填写链接', 'error')
-    if (!savePath) return showToastMsg('请选择目录', 'error')
+    if (!url.trim()) return showToastMsg('请填写链接', 'error')
+    if (!savePath) return showToastMsg('请先选择保存目录', 'error')
 
     setIsAnalyzing(true)
     setVideoData(null)
     try {
-      const data = await window.electron.analyzeUrl({ url, sessData })
+      const data = await window.electron.analyzeUrl({ url: url.trim(), sessData })
       setVideoData(data)
       setIsModalOpen(true)
     } catch (err) {
-      // yt-dlp 无 extractor（典型：DPlayer + MSE 站点）→ 走通用 HLS 嗅探兜底
-      setGlobalLogs((prev) => [...prev, `❌ yt-dlp 解析失败: ${err}`].slice(-50))
+      setGlobalLogs((prev) => [...prev, `[ERR] yt-dlp 解析失败: ${err}`].slice(-100))
       await fallbackToHlsSniff()
     } finally {
       setIsAnalyzing(false)
     }
   }
 
-  /**
-   * 通用兜底：用隐藏浏览器真实加载页面，在网络层嗅探 .m3u8。
-   * 适用于 yt-dlp 没有 extractor 的站点 —— 这类站点的视频藏在 DPlayer/MSE 配置里，
-   * <video src> 是 blob: 内存句柄，任何下载器都取不到，只能嗅探真实流地址。
-   * 嗅探结果先弹窗让用户确认（可能一个页面里有多个视频）。
-   */
   const fallbackToHlsSniff = async () => {
-    setGlobalLogs((prev) => [...prev, '🔎 yt-dlp 不支持该站点，尝试嗅探页面视频流...'].slice(-50))
+    setGlobalLogs((prev) =>
+      [...prev, '[HLS] yt-dlp 不支持该站点，尝试嗅探页面视频流...'].slice(-100)
+    )
     try {
-      const sniff = await window.electron.analyzeUrlHls({ url })
+      const sniff = await window.electron.analyzeUrlHls({ url: url.trim() })
       setHlsData(sniff)
       setIsHlsModalOpen(true)
       setGlobalLogs((prev) =>
         [
           ...prev,
-          `✅ 嗅探到 ${sniff.candidates} 条流，识别出 ${sniff.videos.length} 个视频，等待确认`
-        ].slice(-50)
+          `[HLS] 嗅探到 ${sniff.candidates} 条流，识别出 ${sniff.videos.length} 个视频，等待确认`
+        ].slice(-100)
       )
     } catch (e: any) {
       showToastMsg('解析失败：该链接既不被 yt-dlp 支持，也未嗅探到视频流', 'error')
-      setGlobalLogs((prev) => [...prev, `❌ 嗅探失败: ${e?.message || e}`].slice(-50))
+      setGlobalLogs((prev) => [...prev, `[ERR] 嗅探失败: ${e?.message || e}`].slice(-100))
     }
   }
 
-  /** 弹窗确认后，把勾选的视频批量加入下载队列 */
   const handleConfirmHls = (videos: HlsVideo[]) => {
     setIsHlsModalOpen(false)
     if (!videos.length || !hlsData) return
@@ -444,9 +670,7 @@ function App(): JSX.Element {
       newTasks.length > 1 ? `已加入下载队列（${newTasks.length} 个视频）` : '已加入下载队列'
     )
     setGlobalLogs((prev) =>
-      [...prev, `📥 已加入队列: ${newTasks.map((t) => t.title).join(' / ').slice(0, 160)}`].slice(
-        -50
-      )
+      [...prev, `[QUEUE] ${newTasks.map((t) => t.title).join(' / ').slice(0, 160)}`].slice(-100)
     )
   }
 
@@ -468,8 +692,8 @@ function App(): JSX.Element {
 
     const newTask: DownloadTask = {
       id: crypto.randomUUID(),
-      url,
-      title: videoData?.title || url,
+      url: url.trim(),
+      title: videoData?.title || url.trim(),
       status: 'queued',
       percent: 0,
       totalSize: '等待中...',
@@ -481,7 +705,7 @@ function App(): JSX.Element {
           ? subtitleOptions.format
           : selectedFormat?.ext || (mode === 'audio' ? 'mp3' : 'mp4'),
       log: '等待调度...',
-      files: [], // ✅ 新增
+      files: [],
       subtitleOptions
     }
 
@@ -491,24 +715,23 @@ function App(): JSX.Element {
   }
 
   const handleDeleteClick = (task: DownloadTask) => {
+    setDeleteMode('single')
     setDeleteTargets([task])
     setIsDeleteModalOpen(true)
   }
 
-  /** 历史记录 = 已完成 / 失败 / 已取消（进行中的下载不算） */
   const isFinishedTask = (t: DownloadTask) =>
     t.status === 'completed' || t.status === 'error' || t.status === 'canceled'
 
   const finishedTasks = tasks.filter(isFinishedTask)
-  const activeTasks = tasks.filter(
-    (t) => t.status === 'downloading' || t.status === 'queued'
-  )
+  const activeTasks = tasks.filter((t) => t.status === 'downloading' || t.status === 'queued')
+  const downloadingCount = tasks.filter((t) => t.status === 'downloading').length
+  const errorCount = tasks.filter((t) => t.status === 'error').length
+  const totalSpeedMb = tasks
+    .filter((t) => t.status === 'downloading')
+    .reduce((sum, t) => sum + (t.speedMb || 0), 0)
+  const firstActiveEta = tasks.find((t) => t.status === 'downloading' && t.eta)?.eta || '--:--:--'
 
-  /**
-   * 「删除全部」：批量处理历史记录（已完成/失败/已取消）。
-   * 具体是"只清记录"还是"连文件一起删"，由弹窗里选择。
-   * 进行中的下载不受影响。
-   */
   const handleDeleteAllClick = () => {
     if (finishedTasks.length === 0) return
     setDeleteMode('bulk')
@@ -519,7 +742,6 @@ function App(): JSX.Element {
   const handleConfirmDelete = async (mode: DeleteMode) => {
     if (!deleteTargets.length) return
 
-    // ✅ 先关弹窗
     setIsDeleteModalOpen(false)
 
     const targets = [...deleteTargets]
@@ -528,44 +750,44 @@ function App(): JSX.Element {
     const deleteFile = mode !== 'record-only'
     const removeRecord = mode !== 'file-only'
 
-    // 1) 先取消所有 downloading/queued（不删除记录也可以，但批量一般直接清）
     const needCancel = targets.filter((t) => t.status === 'downloading' || t.status === 'queued')
-    await Promise.allSettled(
-      needCancel.map(async (t) => {
-        const ok = await window.electron.cancelDownload(t.id)
-        if (!ok) await window.electron.cancelDownloadHls(t.id)
-      })
-    )
+    if (needCancel.length > 0) {
+      await Promise.allSettled(
+        needCancel.map(async (t) => {
+          const ok = await window.electron.cancelDownload(t.id)
+          if (!ok) await window.electron.cancelDownloadHls(t.id)
+        })
+      )
+      // Windows 上 taskkill 后进程释放文件句柄有短暂延迟，等待后再删临时文件避免 EBUSY 锁死
+      if (deleteFile) {
+        await new Promise((r) => setTimeout(r, 600))
+      }
+    }
 
-    // 2) 删除本地文件（只删 completed；你想 error/canceled 也删的话可加条件）
     if (deleteFile) {
-      // 汇总路径（优先用 files，最精准）
       const paths: string[] = []
       for (const t of targets) {
-        if (t.status !== 'completed') continue
-
         if (Array.isArray(t.files) && t.files.length > 0) {
           for (const p of t.files) {
             paths.push(p)
-            // 顺手删 .part（如果存在）
             if (!p.endsWith('.part')) paths.push(`${p}.part`)
+            if (!p.endsWith('.ytdl')) paths.push(`${p}.ytdl`)
+            if (!p.endsWith('.temp')) paths.push(`${p}.temp`)
           }
-        } else {
-          // 兜底：老的按 title/ext（可能命不中，但不影响主流程）
+        }
+        // 无论任务是否已完成，都按目录+标题兜底扫一遍（覆盖 .part / .ytdl / .fXXX.mp4.part 等临时文件）
+        if (t.savePath && t.title) {
           // @ts-ignore
           await window.electron.deleteLocalFile(t.savePath, t.title, t.ext)
         }
       }
 
       const uniq = Array.from(new Set(paths)).filter(Boolean)
-
-      // 如果你有 deleteLocalFiles（推荐）
       if (uniq.length && window.electron.deleteLocalFiles) {
         await window.electron.deleteLocalFiles(uniq)
       }
     }
 
-    // 3) 记录处理：移除，或（只删文件时）保留记录并标注可重新下载
     const removeIds = new Set(targets.map((t) => t.id))
     if (removeRecord) {
       setTasks((prev) => prev.filter((t) => !removeIds.has(t.id)))
@@ -573,7 +795,7 @@ function App(): JSX.Element {
       setTasks((prev) =>
         prev.map((t) =>
           removeIds.has(t.id)
-            ? { ...t, files: [], log: '本地文件已删除（可点「重新下载」再次下载）' }
+            ? { ...t, files: [], log: '本地文件已删除（可点「重试」再次下载）' }
             : t
         )
       )
@@ -595,7 +817,6 @@ function App(): JSX.Element {
 
   const handleCancelTask = async (id: string) => {
     try {
-      // HLS 嗅探任务跑的是 ffmpeg，与 yt-dlp 分属不同进程表，两个通道都试
       let ok = await window.electron.cancelDownload(id)
       if (!ok) ok = await window.electron.cancelDownloadHls(id)
       if (!ok) {
@@ -611,13 +832,11 @@ function App(): JSX.Element {
     }
   }
 
-  /** 重新下载：HLS 的签名地址约 1 小时过期，所以必须先重新嗅探 */
   const handleRedownload = async (task: DownloadTask) => {
     if (task.status === 'downloading' || task.status === 'queued') {
       return showToastMsg('该任务正在进行中', 'error')
     }
 
-    // 用新任务替换旧记录，避免列表里出现重复项
     const enqueue = (patch: {
       m3u8Url?: string
       referer?: string
@@ -647,10 +866,9 @@ function App(): JSX.Element {
     }
 
     if (task.kind === 'hls') {
-      setGlobalLogs((prev) => [...prev, `🔄 重新嗅探: ${task.title}`].slice(-50))
+      setGlobalLogs((prev) => [...prev, `[HLS] 重新嗅探: ${task.title}`].slice(-100))
       try {
         const sniff = await window.electron.analyzeUrlHls({ url: task.url })
-        // 同一页面的标题是稳定的，用标题把"同一个视频"认回来
         const match = sniff.videos.find((v) => v.title === task.title) || sniff.videos[0]
         if (!match) throw new Error('页面中已找不到该视频流')
         enqueue({
@@ -662,7 +880,7 @@ function App(): JSX.Element {
         showToastMsg('已重新加入下载队列')
       } catch (e: any) {
         showToastMsg('重新嗅探失败：链接可能已过期或页面已变更', 'error')
-        setGlobalLogs((prev) => [...prev, `❌ 重新嗅探失败: ${e?.message || e}`].slice(-50))
+        setGlobalLogs((prev) => [...prev, `[ERR] 重新嗅探失败: ${e?.message || e}`].slice(-100))
       }
       return
     }
@@ -673,26 +891,39 @@ function App(): JSX.Element {
 
   const handleSelectFolder = async () => {
     const path = await window.electron.selectFolder()
-    if (path) setSavePath(path)
+    if (path) {
+      setSavePath(path)
+      showToastMsg('保存目录已更新')
+    }
+  }
+
+  const handleBiliLogin = async () => {
+    const c = await window.electron.openLoginWindow()
+    if (c) {
+      setSessData(c)
+      showToastMsg('B站登录成功')
+    }
   }
 
   const handleUpdateYtdlp = async () => {
     if (ytdlpUpdating) return
     setYtdlpUpdating(true)
     setYtdlpUpdateResult(null)
-    setGlobalLogs((prev) => [...prev, '🔄 正在更新 yt-dlp ...'].slice(-100))
+    setGlobalLogs((prev) => [...prev, '[SYS] 正在更新 yt-dlp ...'].slice(-100))
     try {
       const result = await window.electron.updateYtdlp()
       setYtdlpUpdateResult(result)
       if (result.success) {
-        setGlobalLogs((prev) => [...prev, `✅ ${result.message} (${result.version || 'latest'})`].slice(-100))
+        setGlobalLogs((prev) =>
+          [...prev, `[OK] ${result.message} (${result.version || 'latest'})`].slice(-100)
+        )
       } else {
-        setGlobalLogs((prev) => [...prev, `❌ 更新失败: ${result.message}`].slice(-100))
+        setGlobalLogs((prev) => [...prev, `[ERR] 更新失败: ${result.message}`].slice(-100))
       }
     } catch (err) {
       const msg = (err as Error).message || String(err)
       setYtdlpUpdateResult({ success: false, message: msg })
-      setGlobalLogs((prev) => [...prev, `❌ 更新异常: ${msg}`].slice(-100))
+      setGlobalLogs((prev) => [...prev, `[ERR] 更新异常: ${msg}`].slice(-100))
     } finally {
       setYtdlpUpdating(false)
     }
@@ -701,10 +932,8 @@ function App(): JSX.Element {
   const handleRestartApp = async () => {
     const result = await window.electron.restartApp()
     if (result === false) {
-      // dev 模式：无法自动重启，提示手动操作
-      setRestartNote('请手动重启: 在终端 Ctrl+C 后重新运行 pnpm dev')
+      setRestartNote('开发模式无法自动重启：请在终端 Ctrl+C 后重新运行 pnpm dev')
     }
-    // packaged 模式：app.relaunch() + app.exit() 已执行，不会到达这里
   }
 
   const getTaskPrimaryFilePath = (task: DownloadTask): string => {
@@ -752,7 +981,7 @@ function App(): JSX.Element {
       setInterviewTask(task)
       setSubtitleSegments(segments)
       setSelectedSpeaker('all')
-      setTab('interview')
+      setView('interview')
       showToastMsg(`已解析 ${segments.length} 条字幕`)
     } catch (e: any) {
       showToastMsg(`字幕解析失败: ${String(e)}`, 'error')
@@ -811,16 +1040,19 @@ function App(): JSX.Element {
 
   const visibleTasks = tasks
     .filter((t) => {
-      if (tab === 'active') return t.status === 'downloading' || t.status === 'queued'
-      if (tab === 'completed')
+      if (downloadFilter === 'active') return t.status === 'downloading' || t.status === 'queued'
+      if (downloadFilter === 'completed')
         return t.status === 'completed' || t.status === 'canceled' || t.status === 'error'
-      if (tab === 'interview') return false
-      if (tab === 'analysis') return false
       return true
     })
-
     .sort((a, b) => {
-      const statusOrder: any = { downloading: 1, queued: 2, error: 3, canceled: 4, completed: 5 }
+      const statusOrder: Record<string, number> = {
+        downloading: 1,
+        queued: 2,
+        error: 3,
+        canceled: 4,
+        completed: 5
+      }
       return (statusOrder[a.status] || 9) - (statusOrder[b.status] || 9)
     })
 
@@ -833,313 +1065,583 @@ function App(): JSX.Element {
       ? subtitleSegments
       : subtitleSegments.filter((segment) => (segment.speaker || '未标注') === selectedSpeaker)
 
-  function getStatusText(status: string) {
+  const detectedPlatform = detectPlatform(url)
+  const latestLog = globalLogs[globalLogs.length - 1] || 'IDLE // 等待指令输入'
+
+  function getStatusLabel(status: DownloadTask['status']) {
     switch (status) {
       case 'queued':
-        return '排队中'
+        return 'QUEUED // VERIFYING'
       case 'downloading':
-        return '下载中'
+        return 'DOWNLOADING'
       case 'completed':
-        return '完成'
+        return 'COMPLETE'
       case 'error':
-        return '错误'
+        return 'ERR // FAILED'
       case 'canceled':
-        return '已取消'
-      default:
-        return ''
+        return 'ABORTED'
     }
-  }
-
-  function getStatusIcon(status: string) {
-    switch (status) {
-      case 'queued':
-        return <Clock size={12} />
-      case 'downloading':
-        return <Download size={12} />
-      case 'completed':
-        return <CheckCircle2 size={12} />
-      case 'error':
-        return <AlertCircle size={12} />
-      case 'canceled':
-        return <X size={12} />
-      default:
-        return null
-    }
-  }
-
-  function getStatusColor(status: string) {
-    if (status === 'error' || status === 'canceled') return '#e91429'
-    if (status === 'completed') return '#1db954'
-    if (status === 'queued') return '#b3b3b3'
-    return '#1db954'
   }
 
   return (
-    <div className="app-layout">
-      <div className="left-panel">
-        <div className="header">
-          <Music2 size={32} color="#1db954" />
-          <h1 style={{ fontSize: '24px', margin: 0 }}>Downloader Pro</h1>
-        </div>
+    <div className="marathon-viewport">
+      {/* === Frameless Marathon System Titlebar (28px) === */}
+      <WindowTitleBar
+        version="v1.5.9-SYS"
+        statusText={downloadingCount > 0 ? `ACTIVE [${downloadingCount}]` : 'OPERATIONAL'}
+        isBusy={downloadingCount > 0 || isAnalyzing}
+      />
 
-        <div className="input-card">
-          <div className="input-wrapper">
-            <Link2 className="input-icon" size={18} />
-            <input
-              type="text"
-              className="styled-input"
-              placeholder="输入链接..."
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
-          </div>
+      <div className="marathon-workspace">
+        {/* Vertical Edge Serial Labels */}
+        <span className="edge-serial left">SYS.LOG // DL-PRO.V1.5 // GRID.SEC-01</span>
+        <span className="edge-serial right">MODE // OPERATIONAL // MARATHON_HUD</span>
 
-          {url && url.includes('bilibili') ? (
-            <CookieManager
-              sessData={sessData}
-              setSessData={setSessData}
-              handleLogin={async () => {
-                const c = await window.electron.openLoginWindow()
-                if (c) {
-                  setSessData(c)
-                  showToastMsg('登录成功')
-                }
-              }}
-              showToastMsg={showToastMsg}
-            />
-          ) : null}
+        <div className="marathon-frame-shell">
+          {/* Exact Blueprint Outer Corner Crosshairs (+) */}
+          <GridJoint type="cross" style={{ top: 0, left: 0 }} />
+          <GridJoint type="cross" style={{ top: 0, left: '100%' }} />
+          <GridJoint type="cross" style={{ top: '100%', left: 0 }} />
+          <GridJoint type="cross" style={{ top: '100%', left: '100%' }} />
 
-          <div className="options-row">
-            <div style={{ flex: 1 }}>
-              <CustomSelect
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: 'video', label: '视频' },
-                  { value: 'audio', label: '音频' }
-                ]}
-              />
+          <div className="marathon-frame">
+          {/* === Top Modular Tactical Header (Module Identity Plate + Vector Switches + Telemetry) === */}
+          <header className="marathon-header">
+            {/* Blueprint Joints on Header Seam */}
+            <GridJoint type="t-down" style={{ top: 0, left: 340 }} />
+            <GridJoint type="cross" style={{ top: '100%', left: 340 }} />
+            <GridJoint type="cross" style={{ top: '100%', left: 0 }} />
+            <GridJoint type="cross" style={{ top: '100%', left: '100%' }} />
+            <div className="header-brand-block">
+              <div className="brand-text-col">
+                <h1 className="brand-headline">
+                  <span className="brand-num">{VIEW_META[view].num} //</span>
+                  {VIEW_META[view].title}
+                </h1>
+                <div className="brand-sub">{VIEW_META[view].sub}</div>
+              </div>
+              <div className="brand-matrix-box dot-matrix-subtle" />
             </div>
-            <button className="icon-btn" onClick={handleSelectFolder}>
-              <FolderOpen size={16} /> 目录
+
+            <TacticalSwitchNav
+              activeId={view}
+              onSelect={setView}
+              items={[
+                {
+                  id: 'downloads',
+                  num: '01',
+                  label: 'DOWNLOADS',
+                  count: activeTasks.length,
+                  pulse: downloadingCount > 0
+                },
+                { id: 'analysis', num: '02', label: 'ANALYSIS' },
+                { id: 'interview', num: '03', label: 'INTERVIEW', count: subtitleSegments.length },
+                { id: 'settings', num: '04', label: 'CONFIG' }
+              ]}
+            />
+
+            <div className="header-telemetry">
+            <button
+              type="button"
+              className={`telemetry-line-btn ${savePath ? '' : 'warn'}`}
+              onClick={handleSelectFolder}
+              title={savePath ? `输出目录: ${savePath}（点击切换）` : '点击选择输出目录'}
+            >
+              <span>DIR:</span>
+              <span className="t-val">{savePath || 'UNSET'}</span>
             </button>
+            <button
+              type="button"
+              className={`telemetry-line-btn ${sessData ? 'accent' : ''}`}
+              onClick={() => setView('settings')}
+              title="点击配置 B站大会员 Cookie"
+            >
+              <span>AUTH:</span>
+              <span className="t-val">{sessData ? 'BILI [ACTIVE]' : 'GUEST'}</span>
+            </button>
+            <div className="telemetry-line-btn" style={{ cursor: 'default' }}>
+              <span>NODE:</span>
+              <span className="t-val">CONC {maxConcurrent}/10</span>
+            </div>
           </div>
+        </header>
 
-          <button
-            className="download-btn"
-            onClick={handleAnalyze}
-            disabled={isAnalyzing || !savePath}
-            style={{ marginTop: '15px' }}
-          >
-            {isAnalyzing ? '正在解析...' : '解析链接'} <Download size={20} />
-          </button>
-          <span style={{ fontSize: '12px', color: savePath ? '#999' : 'var(--error)' }}>
-            {savePath ? `保存至: ${savePath}` : '请先选择保存目录'}
-          </span>
-        </div>
+        {/* === Console Body === */}
+        <div className="console-body">
+          {/* VIEW 01: DOWNLOADS (340px / 1fr Swiss Grid) */}
+          {view === 'downloads' && (
+            <main className="downloads-grid">
+              {/* Left Structural Command Column */}
+              <aside className="dl-command-col">
+                <div className="chamfer-shell bottom-right">
+                  <section className="chamfer-inner ingestion-inner">
+                    <div className="bay-top-bar">
+                      <span className="bay-title">SOURCE // URL INGESTION [BAY_01]</span>
+                      <div className="bay-hatch-mini hatch-strip" />
+                    </div>
+                    <div className="bay-content">
+                      <div className="url-input-wrap">
+                        <Link2 className="url-input-icon" size={14} />
+                        <input
+                          type="text"
+                          className="styled-input url-field"
+                          placeholder="输入或粘贴视频链接..."
+                          value={url}
+                          onChange={(e) => setUrl(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !isAnalyzing && savePath) handleAnalyze()
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="paste-inline-btn"
+                          onClick={handlePasteUrl}
+                          title="粘贴剪贴板"
+                        >
+                          <ClipboardPaste size={10} /> 粘贴
+                        </button>
+                      </div>
 
-        <div className="logs-container" style={{ flex: 1, marginTop: '20px', minHeight: '150px' }}>
-          <div className="logs-header">
-            <Terminal size={14} /> <span>全局日志</span>
-          </div>
-          <div className="logs-content">
-            {globalLogs.map((log, i) => (
-              <div key={i}>{log}</div>
-            ))}
-            <div ref={logEndRef} />
-          </div>
-        </div>
+                      <div className="tactical-mode-group">
+                        <button
+                          type="button"
+                          className={`mode-toggle-btn ${mode === 'video' ? 'active' : ''}`}
+                          onClick={() => setMode('video')}
+                        >
+                          <Film size={12} /> [ VIDEO ]
+                        </button>
+                        <button
+                          type="button"
+                          className={`mode-toggle-btn ${mode === 'audio' ? 'active' : ''}`}
+                          onClick={() => setMode('audio')}
+                        >
+                          <Music2 size={12} /> [ AUDIO ]
+                        </button>
+                      </div>
 
-        <div className="settings-row">
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              marginBottom: '10px',
-              fontSize: '14px',
-              color: '#ccc'
-            }}
-          >
-            <span style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
-              <Settings size={14} /> 最大并发数
-            </span>
-            <span>{maxConcurrent} / 10</span>
-          </div>
-          <input
-            type="range"
-            min="1"
-            max="10"
-            value={maxConcurrent}
-            onChange={(e) => setMaxConcurrent(parseInt(e.target.value))}
-            className="range-input"
-          />
-        </div>
+                      {detectedPlatform && (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span className="hud-label">TARGET DETECTED</span>
+                          <span className="platform-chip">{detectedPlatform}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="hatch-strip" />
+                  </section>
+                </div>
 
-        <div className="settings-row">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {!ytdlpUpdateResult?.success ? (
-              <button
-                className="btn ytdlp-update-btn"
-                onClick={handleUpdateYtdlp}
-                disabled={ytdlpUpdating}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  width: '100%',
-                  padding: '10px',
-                  fontSize: '13px',
-                  borderRadius: '6px',
-                  border: '1px solid #444',
-                  background: ytdlpUpdating ? '#2a2a2a' : '#1e1e1e',
-                  color: ytdlpUpdating ? '#888' : '#ccc',
-                  cursor: ytdlpUpdating ? 'not-allowed' : 'pointer',
-                  transition: 'all 0.2s'
-                }}
-              >
-                {ytdlpUpdating ? (
-                  <>
-                    <RefreshCw size={14} className="spin-icon" /> 更新中...
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw size={14} /> 更新 yt-dlp
-                  </>
+                {/* Giant Telemetry Counter + SVG Oscilloscope (Scheme A) */}
+                <section className="telemetry-block">
+                  <div className="telemetry-left">
+                    <div className="telemetry-giant-num">
+                      <span className="accent-num">
+                        {String(downloadingCount).padStart(2, '0')}
+                      </span>
+                      {downloadingCount > 0 ? 'ACTIVE' : 'IDLE'}
+                    </div>
+                    <div className="telemetry-osc-row">
+                      <span className="telemetry-rate">
+                        {downloadingCount > 0 ? formatSpeed(totalSpeedMb) : 'STANDBY'}
+                      </span>
+                      <div className={`osc-box ${downloadingCount > 0 ? 'active' : ''}`}>
+                        <svg className="osc-svg" viewBox="0 0 120 28" preserveAspectRatio="none">
+                          <polyline
+                            className="osc-line"
+                            points={
+                              downloadingCount > 0
+                                ? '0,16 10,16 16,6 22,22 28,11 36,18 44,5 52,23 60,13 68,19 76,7 84,21 92,12 100,17 108,8 114,20 120,14'
+                                : '0,16 20,16 26,13 32,18 38,16 62,16 68,12 74,19 80,16 104,16 110,14 120,16'
+                            }
+                          />
+                        </svg>
+                      </div>
+                    </div>
+                    <div className="telemetry-meta-row">
+                      <span>ETA // {firstActiveEta}</span>
+                      <span>QUEUE // {activeTasks.length} ITEMS</span>
+                    </div>
+                  </div>
+                  <div className="telemetry-matrix-decor dot-matrix" />
+                </section>
+
+                {/* Primary Execute CTA with Corner Micro-Arrows + Hazard Strip */}
+                <div className="execute-wrapper">
+                  <button
+                    type="button"
+                    className={`execute-btn ${isAnalyzing ? 'scanning' : ''}`}
+                    onClick={handleAnalyze}
+                    disabled={isAnalyzing || !savePath}
+                  >
+                    <span className="exec-corner tl">↖</span>
+                    <span className="exec-corner tr">↗</span>
+                    <span className="exec-corner bl">↙</span>
+                    <span className="exec-corner br">↘</span>
+                    <Download size={16} />
+                    {isAnalyzing ? 'SCANNING // 解析中...' : 'EXECUTE // PARSE'}
+                  </button>
+                  <div className={`hatch-strip ${isAnalyzing || downloadingCount > 0 ? 'accent animated' : ''}`} />
+                </div>
+
+                <button
+                  type="button"
+                  className="secondary-exec-btn"
+                  onClick={() => handleSendToAnalysis(url)}
+                  disabled={!url.trim()}
+                >
+                  <Sparkles size={12} /> DIRECT // 送入视频分析工作台
+                </button>
+
+                {detectedPlatform === 'BILIBILI' && !sessData && (
+                  <div className="bili-alert-strip">
+                    <span>检测到 B站链接 · 未授权大会员</span>
+                    <button
+                      type="button"
+                      className="inline-link-btn"
+                      onClick={() => setView('settings')}
+                    >
+                      去授权 →
+                    </button>
+                  </div>
                 )}
-              </button>
-            ) : (
-              <button
-                className="btn ytdlp-restart-btn"
-                onClick={handleRestartApp}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  width: '100%',
-                  padding: '10px',
-                  fontSize: '13px',
-                  borderRadius: '6px',
-                  border: '1px solid #4caf50',
-                  background: '#1a3a1a',
-                  color: '#4caf50',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s'
-                }}
-              >
-                <RotateCw size={14} /> 重启应用 (yt-dlp 已更新)
-              </button>
-            )}
-            {ytdlpUpdateResult && !ytdlpUpdateResult.success && (
-              <div style={{ fontSize: '12px', color: '#ff6b6b', textAlign: 'center' }}>
-                {ytdlpUpdateResult.message}
-              </div>
-            )}
-            {restartNote && (
-              <div style={{ fontSize: '12px', color: '#ffa726', textAlign: 'center' }}>
-                {restartNote}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
 
-      <div className="right-panel">
-        <div className="tabs">
-          <button
-            className={`tab-btn ${tab === 'all' ? 'active' : ''}`}
-            onClick={() => setTab('all')}
-          >
-            全部 ({tasks.length})
-          </button>
-          <button
-            className={`tab-btn ${tab === 'active' ? 'active' : ''}`}
-            onClick={() => setTab('active')}
-          >
-            进行中 (
-            {tasks.filter((t) => t.status === 'downloading' || t.status === 'queued').length})
-          </button>
-          <button
-            className={`tab-btn ${tab === 'completed' ? 'active' : ''}`}
-            onClick={() => setTab('completed')}
-          >
-            历史 ({tasks.filter((t) => t.status !== 'downloading' && t.status !== 'queued').length})
-          </button>
-          <button
-            className={`tab-btn ${tab === 'interview' ? 'active' : ''}`}
-            onClick={() => setTab('interview')}
-          >
-            访谈整理 ({subtitleSegments.length})
-          </button>
-          <button
-            className={`tab-btn ${tab === 'analysis' ? 'active' : ''}`}
-            onClick={() => setTab('analysis')}
-          >
-            📊 视频分析
-          </button>
+                {!savePath && (
+                  <div className="bili-alert-strip">
+                    <span>尚未选择保存目录</span>
+                    <button
+                      type="button"
+                      className="inline-link-btn"
+                      onClick={handleSelectFolder}
+                    >
+                      选择目录 →
+                    </button>
+                  </div>
+                )}
 
-          <button
-            className="tab-btn"
-            onClick={handleDeleteAllClick}
-            disabled={finishedTasks.length === 0}
+                {/* Left Bottom Hardware Diagnostics Module (Scheme A Footer Block) */}
+                <div className="left-diag-module">
+                  <div className="diag-matrix dot-matrix" />
+                  <div className="diag-rows">
+                    <div className="diag-row">
+                      <span>THREADS</span>
+                      <div className="diag-bars">
+                        {Array.from({ length: 10 }).map((_, idx) => (
+                          <span
+                            key={idx}
+                            className={`diag-bar ${idx < maxConcurrent ? 'on' : ''}`}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                    <div className="diag-row">
+                      <span>ENGINE</span>
+                      <span style={{ color: 'var(--bone-soft)' }}>YT-DLP + HLS</span>
+                    </div>
+                    <div className="diag-row">
+                      <span>TOTAL</span>
+                      <span style={{ color: 'var(--primary)' }}>{tasks.length} TASKS</span>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+
+              {/* Right Task Operations Console */}
+              <section className="dl-queue-col">
+                <div className="queue-toolbar">
+                  <div className="queue-filter-group">
+                    <button
+                      type="button"
+                      className={`queue-filter-btn ${downloadFilter === 'all' ? 'active' : ''}`}
+                      onClick={() => setDownloadFilter('all')}
+                    >
+                      ALL [{tasks.length}]
+                    </button>
+                    <button
+                      type="button"
+                      className={`queue-filter-btn ${downloadFilter === 'active' ? 'active' : ''}`}
+                      onClick={() => setDownloadFilter('active')}
+                    >
+                      ACTIVE [{activeTasks.length}]
+                    </button>
+                    <button
+                      type="button"
+                      className={`queue-filter-btn ${downloadFilter === 'completed' ? 'active' : ''}`}
+                      onClick={() => setDownloadFilter('completed')}
+                    >
+                      HISTORY [{finishedTasks.length}]
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    className="queue-clear-btn"
+                    onClick={handleDeleteAllClick}
+                    disabled={finishedTasks.length === 0}
+                  >
+                    <Trash2 size={11} /> CLEAR HISTORY
+                  </button>
+                </div>
+
+                {visibleTasks.length === 0 ? (
+                  <div className="standby-deck dot-matrix-subtle">
+                    <span className="standby-corner tl" />
+                    <span className="standby-corner tr" />
+                    <span className="standby-corner bl" />
+                    <span className="standby-corner br" />
+                    <span className="standby-badge">QUEUE // STANDBY</span>
+                    <div className="standby-title">
+                      {downloadFilter === 'all' && 'OPERATIONS QUEUE READY'}
+                      {downloadFilter === 'active' && 'NO ACTIVE TRANSFERS'}
+                      {downloadFilter === 'completed' && 'NO ARCHIVED RECORDS'}
+                    </div>
+                    <div className="standby-steps">
+                      <span className="standby-step">
+                        <strong>01</strong> 粘贴视频链接
+                      </span>
+                      <span>→</span>
+                      <span className="standby-step">
+                        <strong>02</strong> 点击 EXECUTE 解析
+                      </span>
+                      <span>→</span>
+                      <span className="standby-step">
+                        <strong>03</strong> 确认画质与字幕
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="m-task-list">
+                    {visibleTasks.map((task, idx) => (
+                      <div key={task.id} className={`m-task-shell status-${task.status}`}>
+                        <article className="m-task-card">
+                          <div className="m-task-index-col">
+                            <span className="m-task-num">
+                              [{String(idx + 1).padStart(2, '0')}]
+                            </span>
+                            <div
+                              className={`m-task-hatch hatch-strip ${
+                                task.status === 'downloading' ? 'accent animated' : ''
+                              }`}
+                            />
+                          </div>
+
+                          <div className="m-task-main">
+                            <div className="m-task-top">
+                              <div className="m-task-title-wrap">
+                                <span className="m-task-title" title={task.title}>
+                                  {task.title}
+                                </span>
+                              </div>
+                              <span className={`m-task-status ${task.status}`}>
+                                {task.status === 'downloading' && (
+                                  <span className="status-led pulsing" />
+                                )}
+                                {task.status === 'completed'
+                                  ? 'DONE // 已完成'
+                                  : getStatusLabel(task.status)}
+                              </span>
+                            </div>
+
+                            <SegmentedProgress percent={task.percent} status={task.status} />
+
+                            <div className="m-task-bottom">
+                              <div className="m-task-meta-line">
+                                {task.status === 'downloading' && task.downloadedSize ? (
+                                  <>
+                                    <span className="m-task-size">
+                                      {task.downloadedSize} / {task.totalSize}
+                                    </span>
+                                    {task.speed && (
+                                      <span className="m-task-speed">{task.speed}</span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    <span className="m-task-size">{task.totalSize}</span>
+                                    <span className="m-task-sep">//</span>
+                                    <span className="m-task-log" title={task.log}>
+                                      {task.log}
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+
+                              <div className="m-task-actions">
+                                {task.status === 'completed' && task.url && (
+                                  <button
+                                    type="button"
+                                    className="tactical-text-btn"
+                                    onClick={() => handleSendToAnalysis(task.url)}
+                                    title="送入视频分析"
+                                  >
+                                    [分析]
+                                  </button>
+                                )}
+                                {task.status === 'completed' &&
+                                  getSubtitleFiles(task).length > 0 && (
+                                    <button
+                                      type="button"
+                                      className="tactical-text-btn"
+                                      onClick={() => handleOpenInterview(task)}
+                                      disabled={isParsingSubtitle}
+                                      title="整理字幕"
+                                    >
+                                      [字幕]
+                                    </button>
+                                  )}
+                                {task.status === 'completed' && (
+                                  <button
+                                    type="button"
+                                    className="tactical-text-btn"
+                                    onClick={() => handleRevealFile(task)}
+                                    title="定位本地文件"
+                                  >
+                                    [目录]
+                                  </button>
+                                )}
+                                {task.status !== 'downloading' && task.status !== 'queued' && (
+                                  <button
+                                    type="button"
+                                    className="tactical-text-btn"
+                                    onClick={() => handleRedownload(task)}
+                                    title="重新下载"
+                                  >
+                                    [重试]
+                                  </button>
+                                )}
+                                {task.status === 'downloading' || task.status === 'queued' ? (
+                                  <button
+                                    type="button"
+                                    className="tactical-text-btn danger"
+                                    onClick={() => handleCancelTask(task.id)}
+                                    title="终止任务"
+                                  >
+                                    [KILL]
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="tactical-text-btn danger"
+                                    onClick={() => handleDeleteClick(task)}
+                                    title="删除任务"
+                                  >
+                                    [DEL]
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        </article>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Right Column Bottom Industrial Telemetry Strip (Scheme A) */}
+                <div className="queue-footer-strip">
+                  <div className="q-foot-card">
+                    <div className="q-foot-label">
+                      <span>IO_SPECTRUM</span>
+                      <span>{downloadingCount > 0 ? 'LIVE' : 'IDLE'}</span>
+                    </div>
+                    <div className={`q-spectrum ${downloadingCount > 0 ? 'active' : ''}`}>
+                      {SPEC_HEIGHTS.map((h, i) => (
+                        <span
+                          key={i}
+                          className="q-spec-bar"
+                          style={{
+                            height: `${downloadingCount > 0 ? h : Math.max(18, Math.round(h * 0.35))}%`,
+                            animationDelay: `${(i % 6) * 0.12}s`
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+
+                  <div
+                    className="q-foot-card"
+                    style={{ cursor: 'pointer' }}
+                    onClick={handleSelectFolder}
+                    title="点击切换保存目录"
+                  >
+                    <div className="q-foot-label">
+                      <span>STORAGE_TARGET</span>
+                      <FolderOpen size={10} />
+                    </div>
+                    <div className="q-foot-val">{savePath || 'UNSET // 点击配置'}</div>
+                  </div>
+
+                  <div className="q-foot-card dot-matrix-subtle">
+                    <div className="q-foot-label">
+                      <span>SESSION_METRICS</span>
+                      <span>CONC {maxConcurrent}/10</span>
+                    </div>
+                    <div className="q-foot-val">
+                      DONE {tasks.filter((t) => t.status === 'completed').length} // TOTAL{' '}
+                      {tasks.length}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </main>
+          )}
+
+          {/* VIEW 02: VIDEO ANALYSIS (kept mounted so running analysis never resets) */}
+          <main
             style={{
-              marginLeft: 'auto',
-              border: '1px solid var(--border)',
-              color: 'var(--error)'
+              display: view === 'analysis' ? 'flex' : 'none',
+              flex: 1,
+              minHeight: 0,
+              flexDirection: 'column',
+              overflow: 'hidden'
             }}
-            title="批量清空下载记录，可选择是否同时删除本地文件"
           >
-            删除全部
-          </button>
-        </div>
-
-        <div className="download-list">
-          {tab === 'analysis' && (
             <VideoAnalysisPanel
               savePath={savePath}
               sessData={sessData}
-              onLog={(msg) => setGlobalLogs((prev) => [...prev, msg].slice(-50))}
+              incomingUrl={analysisIncomingUrl}
+              onLog={(msg) => setGlobalLogs((prev) => [...prev, msg].slice(-100))}
             />
-          )}
+          </main>
 
-          {tab === 'interview' && (
-            <div className="interview-panel">
+          {/* VIEW 03: INTERVIEW SUBTITLE ORGANIZER */}
+          {view === 'interview' && (
+            <main className="interview-panel">
               <div className="interview-toolbar">
                 <div>
                   <div className="interview-title">
-                    <Users size={18} />
-                    <span>{interviewTask?.title || '访谈整理'}</span>
+                    <Users size={16} color="var(--primary)" />
+                    <span>{interviewTask?.title || '访谈字幕整理'}</span>
                   </div>
                   <div className="interview-subtitle">
                     {subtitleSegments.length
-                      ? `${subtitleSegments.length} 条字幕，${speakerNames.length} 个发言人`
-                      : '从已完成任务的字幕按钮进入整理。'}
+                      ? `${subtitleSegments.length} SEGMENTS // ${speakerNames.length} SPEAKERS`
+                      : '在「DOWNLOADS」已完成的字幕任务上点击 [字幕] 即可载入整理'}
                   </div>
                 </div>
 
                 <button
+                  type="button"
                   className="icon-btn"
                   onClick={copyInterviewText}
                   disabled={subtitleSegments.length === 0}
-                  title="复制当前筛选结果"
                 >
-                  <Copy size={16} /> 复制
+                  <Copy size={13} /> COPY TEXT
                 </button>
               </div>
 
-              {subtitleSegments.length > 0 && (
+              {subtitleSegments.length > 0 ? (
                 <>
                   <div className="interview-controls">
                     <div className="speaker-filter">
                       <button
+                        type="button"
                         className={`speaker-chip ${selectedSpeaker === 'all' ? 'active' : ''}`}
                         onClick={() => setSelectedSpeaker('all')}
                       >
-                        全部
+                        ALL
                       </button>
                       {speakerNames.map((speaker) => (
                         <button
+                          type="button"
                           key={speaker}
                           className={`speaker-chip ${selectedSpeaker === speaker ? 'active' : ''}`}
                           onClick={() => setSelectedSpeaker(speaker)}
@@ -1154,9 +1656,10 @@ function App(): JSX.Element {
                         className="speaker-input"
                         value={manualSpeaker}
                         onChange={(e) => setManualSpeaker(e.target.value)}
+                        placeholder="发言人名称"
                       />
-                      <button className="icon-btn" onClick={applySpeakerToUnknown}>
-                        <CheckSquare size={16} /> 未标注设为此人
+                      <button type="button" className="icon-btn" onClick={applySpeakerToUnknown}>
+                        <CheckSquare size={13} /> 未标注设为此人
                       </button>
                     </div>
                   </div>
@@ -1165,7 +1668,8 @@ function App(): JSX.Element {
                     {visibleSubtitleSegments.map((segment) => (
                       <div key={segment.id} className="subtitle-segment">
                         <div className="segment-time">
-                          {formatSubtitleTime(segment.startTime)} - {formatSubtitleTime(segment.endTime)}
+                          {formatSubtitleTime(segment.startTime)} -{' '}
+                          {formatSubtitleTime(segment.endTime)}
                         </div>
                         <input
                           className="segment-speaker-input"
@@ -1178,149 +1682,223 @@ function App(): JSX.Element {
                     ))}
                   </div>
                 </>
+              ) : (
+                <div className="empty-deck dot-matrix-subtle">
+                  <Captions size={36} strokeWidth={1.3} color="var(--text-muted)" />
+                  <div className="empty-deck-title">NO SUBTITLE STREAM LOADED</div>
+                  <div className="empty-deck-sub">
+                    下载包含字幕的视频后，在任务卡片点击 [字幕] 进入整理
+                  </div>
+                </div>
               )}
-            </div>
+            </main>
           )}
 
-          {tab !== 'interview' && tab !== 'analysis' && visibleTasks.length === 0 && (
-            <div style={{ textAlign: 'center', marginTop: '100px', color: '#555' }}>
-              <div style={{ fontSize: '40px', marginBottom: '10px' }}>📭</div>
-              {tab === 'all' && '没有任务，快去解析一个链接吧！'}
-              {tab === 'active' && '当前没有任务正在下载或排队。'}
-              {tab === 'completed' && '历史任务列表为空。'}
-            </div>
-          )}
+          {/* VIEW 04: SYSTEM CONFIG */}
+          {view === 'settings' && (
+            <main className="config-stage">
+              <div className="settings-grid">
+                <section className="settings-card">
+                  <div className="settings-card-header">
+                    <div className="settings-card-title">
+                      <SlidersHorizontal size={15} />
+                      <span>存储与并发调度</span>
+                    </div>
+                    <span className="hud-pill">CORE</span>
+                  </div>
 
-          {tab !== 'interview' && tab !== 'analysis' && visibleTasks.map((task) => (
-            <div key={task.id} className="download-item">
-              <div className="item-icon" style={{ backgroundColor: getStatusColor(task.status) }}>
-                {task.isAudioOnly ? (
-                  <Music2 size={20} color="black" />
-                ) : (
-                  <Film size={20} color="black" />
-                )}
-              </div>
+                  <div className="setting-field">
+                    <span className="hud-label">OUTPUT DIRECTORY</span>
+                    <div className="path-display-row">
+                      <div className="path-display" title={savePath}>
+                        {savePath || '未选择目录'}
+                      </div>
+                      <button type="button" className="icon-btn" onClick={handleSelectFolder}>
+                        <FolderOpen size={13} /> 更改
+                      </button>
+                    </div>
+                    <span className="setting-desc">
+                      下载文件与视频分析输出（article/）默认均保存在此目录下。
+                    </span>
+                  </div>
 
-              <div className="item-info">
-                <div className="item-title" title={task.title}>
-                  {task.title}
-                </div>
-                <div className="item-meta">
-                  <span
-                    style={{
-                      display: 'flex',
-                      gap: '5px',
-                      alignItems: 'center',
-                      color: getStatusColor(task.status)
-                    }}
-                  >
-                    {getStatusIcon(task.status)}
-                    {getStatusText(task.status)} ({task.percent.toFixed(1)}%)
+                  <div className="setting-field">
+                    <div className="setting-field-row">
+                      <span className="hud-label">MAX CONCURRENT STREAMS</span>
+                      <span className="hud-pill accent">{maxConcurrent} / 10</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="1"
+                      max="10"
+                      value={maxConcurrent}
+                      onChange={(e) => setMaxConcurrent(parseInt(e.target.value))}
+                      className="range-input"
+                    />
+                    <div className="range-ticks">
+                      <span>01</span>
+                      <span>05</span>
+                      <span>10</span>
+                    </div>
+                  </div>
+                </section>
+
+                <section className="settings-card">
+                  <div className="settings-card-header">
+                    <div className="settings-card-title">
+                      <ShieldCheck size={15} />
+                      <span>B站大会员授权</span>
+                    </div>
+                    <span className={`hud-pill ${sessData ? 'accent' : ''}`}>
+                      {sessData ? 'AUTH_OK' : 'GUEST'}
+                    </span>
+                  </div>
+                  <span className="setting-desc">
+                    授权后可解锁 B站高码率 / 4K 画质以及大会员专享视频与字幕。
                   </span>
-                  <span>{task.totalSize}</span>
-                </div>
-
-                <div className="item-progress-bg">
-                  <div
-                    className="item-progress-fill"
-                    style={{
-                      width: `${task.percent}%`,
-                      backgroundColor: getStatusColor(task.status)
-                    }}
+                  <CookieManager
+                    sessData={sessData}
+                    setSessData={setSessData}
+                    handleLogin={handleBiliLogin}
+                    showToastMsg={showToastMsg}
+                    defaultExpanded
                   />
-                </div>
+                </section>
 
-                <div
-                  style={{
-                    fontSize: '12px',
-                    color: '#666',
-                    marginTop: '4px',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  {task.log}
-                </div>
-              </div>
+                <section className="settings-card">
+                  <div className="settings-card-header">
+                    <div className="settings-card-title">
+                      <RefreshCw size={15} />
+                      <span>下载内核维护 (YT-DLP)</span>
+                    </div>
+                    <span className="hud-pill">ENGINE</span>
+                  </div>
+                  <span className="setting-desc">
+                    若遇 YouTube / B站解析报错或 HTTP 403，请先执行内核一键更新。
+                  </span>
 
-              <div style={{ display: 'flex', gap: 8 }}>
-                {task.status === 'completed' && getSubtitleFiles(task).length > 0 && (
-                  <button
-                    onClick={() => handleOpenInterview(task)}
-                    className="icon-btn"
-                    disabled={isParsingSubtitle}
-                    style={{
-                      backgroundColor: 'transparent',
-                      border: '1px solid var(--border)',
-                      padding: '8px'
-                    }}
-                    title="整理字幕"
-                  >
-                    <Captions size={18} color="var(--text-sub)" />
-                  </button>
-                )}
-                {task.status === 'completed' && (
-                  <button
-                    onClick={() => handleRevealFile(task)}
-                    className="icon-btn"
-                    style={{
-                      backgroundColor: 'transparent',
-                      border: '1px solid var(--border)',
-                      padding: '8px'
-                    }}
-                    title="查看文件"
-                  >
-                    <FileSearch size={18} color="var(--text-sub)" />
-                  </button>
-                )}
-                {task.status !== 'downloading' && task.status !== 'queued' && (
-                  <button
-                    onClick={() => handleRedownload(task)}
-                    className="icon-btn"
-                    style={{
-                      backgroundColor: 'transparent',
-                      border: '1px solid var(--border)',
-                      padding: '8px'
-                    }}
-                    title="重新下载"
-                  >
-                    <RotateCw size={18} color="var(--text-sub)" />
-                  </button>
-                )}
-                {task.status === 'downloading' || task.status === 'queued' ? (
-                  <button
-                    onClick={() => handleCancelTask(task.id)}
-                    className="icon-btn"
-                    style={{ backgroundColor: 'var(--error)', padding: '8px' }}
-                  >
-                    <X size={18} color="white" />
-                  </button>
-                ) : (
-                  <button
-                    onClick={() => handleDeleteClick(task)}
-                    className="icon-btn"
-                    style={{
-                      backgroundColor: 'transparent',
-                      border: '1px solid var(--border)',
-                      padding: '8px'
-                    }}
-                  >
-                    <Trash2 size={18} color="var(--text-sub)" />
-                  </button>
-                )}
+                  {!ytdlpUpdateResult?.success ? (
+                    <button
+                      type="button"
+                      className="secondary-exec-btn"
+                      onClick={handleUpdateYtdlp}
+                      disabled={ytdlpUpdating}
+                    >
+                      <RefreshCw size={13} className={ytdlpUpdating ? 'spin-icon' : ''} />
+                      {ytdlpUpdating ? 'UPDATING YT-DLP...' : 'UPDATE // 检查并更新 YT-DLP'}
+                    </button>
+                  ) : (
+                    <button type="button" className="execute-btn" onClick={handleRestartApp}>
+                      <RotateCw size={15} /> RESTART // 重启应用生效
+                    </button>
+                  )}
+
+                  {ytdlpUpdateResult && !ytdlpUpdateResult.success && (
+                    <div className="status-feedback error">{ytdlpUpdateResult.message}</div>
+                  )}
+                  {restartNote && <div className="status-feedback warn">{restartNote}</div>}
+                </section>
               </div>
+            </main>
+          )}
+        </div>
+
+        {/* === Bottom Pure Telemetry Status Bar (Exact Figure 4 Fidelity) === */}
+        <footer className="terminal-dock">
+          {/* Blueprint Joints on Footer Seam (+ left/right, ┴ at 340px vertical seam) */}
+          <GridJoint type="cross" style={{ top: 0, left: 0 }} />
+          <GridJoint type="cross" style={{ top: 0, left: '100%' }} />
+          {(view === 'downloads' || view === 'analysis') && (
+            <GridJoint type="t-up" style={{ top: 0, left: 340 }} />
+          )}
+
+          <div
+            className="terminal-bar"
+            onClick={() => setTerminalOpen(!terminalOpen)}
+            title="点击展开/收起系统终端日志"
+          >
+            <div className="terminal-telemetry-line">
+              <span className="t-kv">
+                SYS:{' '}
+                <strong className={downloadingCount > 0 ? 'accent' : ''}>
+                  {downloadingCount > 0 ? 'ACTIVE' : 'STANDBY'}
+                </strong>
+              </span>
+              <span className="t-sep">//</span>
+              <span className="t-kv">
+                NET_FLOW: <strong>{formatSpeed(totalSpeedMb)}</strong>
+              </span>
+              <span className="t-sep">//</span>
+              <span className="t-kv">
+                ERR:{' '}
+                <strong className={errorCount > 0 ? 'err' : ''}>{errorCount}</strong>
+              </span>
+              <span className="t-sep">//</span>
+              <span className="t-kv">
+                QUEUE: <strong>{activeTasks.length}</strong>
+              </span>
+              <span className="t-sep">//</span>
+              <span className="t-kv">
+                BUFFER: <strong>100% OK</strong>
+              </span>
+              <span className="t-sep">//</span>
+              <span className="t-kv">
+                TERM:{' '}
+                <strong className={terminalOpen ? 'accent' : ''}>
+                  {terminalOpen ? 'OPEN' : 'READY'}
+                </strong>
+              </span>
+              <span className="t-sep">//</span>
+              <span className="t-plus">+ + +</span>
             </div>
-          ))}
+
+            <div className="terminal-bar-right" onClick={(e) => e.stopPropagation()}>
+              {terminalOpen && globalLogs.length > 0 && (
+                <button
+                  type="button"
+                  className="tactical-text-btn"
+                  onClick={() => setGlobalLogs([])}
+                >
+                  [CLEAR]
+                </button>
+              )}
+              <button
+                type="button"
+                className="tactical-text-btn"
+                onClick={() => setTerminalOpen(!terminalOpen)}
+              >
+                {terminalOpen ? '[HIDE]' : `[LOGS:${globalLogs.length}]`}
+              </button>
+            </div>
+          </div>
+
+          {terminalOpen && (
+            <div className="terminal-body">
+              {globalLogs.length === 0 ? (
+                <div className="terminal-empty">// 暂无终端日志输出 · {latestLog}</div>
+              ) : (
+                globalLogs.map((log, i) => (
+                  <div key={i} className="terminal-line">
+                    {log}
+                  </div>
+                ))
+              )}
+              <div ref={logEndRef} />
+            </div>
+          )}
+        </footer>
+        </div>
         </div>
       </div>
 
+      {/* === Modals & Toast === */}
       <ConfirmModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         onConfirm={handleConfirmDownload}
         data={videoData}
         mode={mode}
+        savePath={savePath}
       />
 
       <ConfirmDeleteModal
@@ -1340,12 +1918,12 @@ function App(): JSX.Element {
         onClose={() => {
           setIsHlsModalOpen(false)
           setHlsData(null)
-          setGlobalLogs((prev) => [...prev, '已取消 HLS 下载'].slice(-50))
+          setGlobalLogs((prev) => [...prev, '[HLS] 已取消 HLS 下载'].slice(-100))
         }}
         onConfirm={handleConfirmHls}
       />
 
-      <Toast {...toast} onClose={() => setToast((p) => ({ ...p, show: false }))} />
+      <Toast toasts={toasts} onDismiss={dismissToast} />
     </div>
   )
 }
