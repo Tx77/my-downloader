@@ -184,7 +184,7 @@ export function VideoAnalysisPanel({ savePath, sessData, onLog }: Props): JSX.El
   const log = (msg: string) => { onLog?.(msg) }
   const [url, setUrl] = useState('')
   const [strategy, setStrategy] = useState<'asr-only' | 'ocr'>('asr-only')
-  const [model, setModel] = useState<'medium' | 'large-v3'>('medium')
+  const [model, setModel] = useState<'medium' | 'large-v3'>('large-v3')
   const [language, setLanguage] = useState('auto')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [llmProvider, setLlmProvider] = useState<LLMProvider>('deepseek')

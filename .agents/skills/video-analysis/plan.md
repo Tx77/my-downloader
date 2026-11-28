@@ -1,7 +1,7 @@
 ﻿# 视频内容分析工具 — 技术方案
 
-> **更新**: 2026-06-26
-> **当前阶段**: Phase 1 ✅ | Phase 2 ✅ | Phase 2.5 ✅ | Phase 3 ✅ | Phase 3.5 ✅ | Phase 3.6 ✅ | Phase 4 📋
+> **更新**: 2026-07-02
+> **当前阶段**: Phase 1 ✅ | Phase 2 ✅ | Phase 2.5 ✅ | Phase 3 ✅ | Phase 3.5 ✅ | Phase 3.6 ✅ | Phase 3.7 ✅ | Phase 4 📋
 
 ## 实现状态
 
@@ -13,6 +13,7 @@
 | Phase 3 | OCR 硬字幕提取 (RapidOCR + DirectML GPU) | ✅ 完成 |
 | Phase 3.5 | ASR + OCR 交叉验证 | ✅ 完成 |
 | Phase 3.6 | CLI 日志/进度优化 + 转录格式化 + 双语翻译 | ✅ 完成 |
+| Phase 3.7 | 模型默认 large-v3 / yt-dlp 更新入口 / 全语言原文 md / JS runtime 修复 | ✅ 完成 |
 | Phase 4 | whisper-server 常驻 / 批量 / 问答增强 | 📋 待实现 |
 
 ---
@@ -28,7 +29,7 @@
 - **已有文件夹分析增强**: 优先读 `transcript.json` 获取 whisper 原始 segments (真实毫秒时间戳 → 精确段落分组)
 - **LLM 容错**: `callLLM` 120s 超时 + 详细错误。`generateAnalysisArticle` 失败保留摘要/要点/思维导图
 - **临时文件清理修复**: IPC error handler 先 kill 进程 (等 800ms) 再删文件。流水线启动时清孤儿文件
-- 输出: `{savePath}/article/{title}/` (transcript.txt / transcript.json / transcript.bilingual.md / README.md / analysis.md / analysis.prompt.md / analysis.json)
+- 输出: `{savePath}/article/{title}/` (transcript.txt / transcript.md / transcript.json / transcript.bilingual.md / README.md / analysis.md / analysis.prompt.md / analysis.json)
 
 ## Phase 2: LLM 深度内容分析 ✅
 
@@ -261,6 +262,56 @@ function crossValidate(
 - IPC error handler: 先 `killAllProcesses` → 等 800ms → `cleanupAnalysisFiles`
 - `cleanupOrphanTempFiles()` 在流水线启动时清理上次残留
 - `downloadAndParseSubtitles` 清理所有字幕文件 (之前只删第一个)
+
+## Phase 3.7: 模型默认 / yt-dlp 更新 / 全语言原文 md / JS Runtime 修复 ✅
+
+### 改动 (2026-07-02)
+
+**1. yt-dlp YouTube 下载修复**:
+- 问题: yt-dlp 弃用了无 JS runtime 的 YouTube 提取 → HTTP 403
+- 修复: `download.ts` 传 `--js-runtimes node`（系统需安装 Node.js 且在 PATH）
+- 新增 gotcha #19: yt-dlp YouTube 下载必须传 `--js-runtimes node`
+
+**2. Whisper 模型默认值改为 large-v3**:
+- 5 处改动: `VideoAnalysisPanel` useState、`runPipeline` 默认值、`transcribe()` 默认值、`checkWhisperDeps()` 默认值、`check-analysis-deps` IPC 调用
+- 影响: 用户首次使用默认选中 large-v3 (~3GB)，依赖检查也检查 large-v3 模型文件
+
+**3. yt-dlp 一键更新入口**:
+- UI: 左侧面板底部并发滑块下方，"更新 yt-dlp" 按钮
+- 交互: 点击 → 按钮禁用+旋转动画 → 全局日志实时显示 `yt-dlp -U` 输出 → 成功变绿色"重启应用"按钮
+- 打包模式: `app.relaunch()` + `app.exit(0)` 自动重启
+- 开发模式: 显示"请手动重启: Ctrl+C 后重新运行 pnpm dev"（因 vite dev server 会随进程退出）
+- IPC: `update-ytdlp` handler (spawn yt-dlp -U, webContents.send 进度), `restart-app` handler
+- Preload: `updateYtdlp()`, `restartApp()`, `onYtdlpUpdateProgress()`
+- 类型: `env.d.ts` 新增对应方法签名
+
+**4. 全语言原文 transcript.md**:
+- 之前: 只有非中文内容生成 `transcript.bilingual.md`（原文+中文翻译对照），中文内容不生成 md
+- 现在: 所有语言都生成 `transcript.md`（原文 markdown，段落+时间戳格式）
+  - 中文视频: `transcript.md`（中文原文）
+  - 非中文视频: `transcript.md`（原文）+ `transcript.bilingual.md`（双语对照）
+- 字幕语言修复: `downloadAndParseSubtitles` 不再硬编码 `language: 'zh'`，改为从文件名提取真实语言代码
+
+### 涉及文件
+
+| 文件 | 改动 |
+|------|------|
+| `src/main/modules/download.ts` | `--js-runtimes node` 参数 |
+| `src/main/modules/ipc.ts` | `update-ytdlp` + `restart-app` handlers (app + BrowserWindow import) |
+| `src/preload/index.ts` | `updateYtdlp` / `restartApp` / `onYtdlpUpdateProgress` bridge |
+| `src/renderer/src/env.d.ts` | 新 API 类型声明 |
+| `src/renderer/src/App.tsx` | yt-dlp 更新按钮 + 进度/结果/重启逻辑 |
+| `src/renderer/src/assets/App.css` | spin 动画 |
+| `src/renderer/src/components/VideoAnalysisPanel/index.tsx` | 默认模型 large-v3 |
+| `src/main/modules/analysis-pipeline.ts` | 默认模型 large-v3 / transcript.md 生成 / 字幕语言修复 |
+| `src/main/modules/transcriber.ts` | 默认模型 large-v3 (两处) |
+
+### 新 Gotchas
+
+19. **yt-dlp YouTube 下载**: 必须传 `--js-runtimes node`，否则 YouTube 提取已弃用无 JS runtime 的模式，会导致 HTTP 403。系统需安装 Node.js 且在 PATH 中。
+20. **yt-dlp 更新按钮**: `restart-app` handler 在 dev 模式下返回 false（不执行 relaunch），UI 显示手动重启提示。打包模式下正常 `app.relaunch()` + `app.exit(0)`。
+
+---
 
 ## Phase 4: 优化 📋
 

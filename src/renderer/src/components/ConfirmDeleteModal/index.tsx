@@ -1,18 +1,19 @@
-import { useState, useEffect } from 'react'
-import { X, AlertTriangle, Trash2 } from 'lucide-react'
+import { useState, useEffect, type JSX } from 'react'
+import { X, AlertTriangle, FileMinus, FileX, ListX } from 'lucide-react'
 import './index.css'
+
+export type DeleteMode = 'record-only' | 'record-and-file' | 'file-only'
 
 interface ConfirmDeleteModalProps {
   isOpen: boolean
   onClose: () => void
-  onConfirm: (deleteLocal: boolean) => void
+  onConfirm: (mode: DeleteMode) => void
 
-  // 单个删除：传 taskTitle
   taskTitle?: string
-
-  // 批量删除：传 count + isBatch
   count?: number
   isBatch?: boolean
+  activeCount?: number
+  allowFileOnly?: boolean
 }
 
 export function ConfirmDeleteModal({
@@ -21,31 +22,65 @@ export function ConfirmDeleteModal({
   onConfirm,
   taskTitle,
   count = 0,
-  isBatch = false
-}: ConfirmDeleteModalProps) {
-  const [deleteLocal, setDeleteLocal] = useState(false)
+  isBatch = false,
+  activeCount = 0,
+  allowFileOnly = true
+}: ConfirmDeleteModalProps): JSX.Element | null {
+  const [mode, setMode] = useState<DeleteMode>('record-only')
 
-  // ✅ 每次打开都重置，避免继承上一次勾选状态
   useEffect(() => {
-    if (isOpen) setDeleteLocal(false)
+    if (isOpen) setMode('record-only')
   }, [isOpen, taskTitle, count, isBatch])
 
   if (!isOpen) return null
 
-  const handleConfirm = () => onConfirm(deleteLocal)
+  const handleConfirm = () => onConfirm(mode)
   const handleClose = () => onClose()
 
-  const titleText = isBatch ? '确认批量删除任务' : '确认删除任务'
+  const titleText = isBatch ? '清空下载记录' : '确认删除任务'
   const mainLine = isBatch
-    ? `确定要删除全部任务（共 ${count} 个）吗？`
-    : `确定要删除任务：${taskTitle || '未知任务'} 吗？`
+    ? `确定要清空这 ${count} 条历史记录吗？（已完成 / 失败 / 已取消）`
+    : `确定要处理任务：${taskTitle || '未知任务'} 吗？`
+
+  const options: Array<{
+    value: DeleteMode
+    label: string
+    hint: string
+    icon: JSX.Element
+    danger?: boolean
+  }> = [
+    {
+      value: 'record-only',
+      label: '仅清空记录（不删除文件）',
+      hint: '本地视频保留在磁盘上',
+      icon: <ListX size={16} />
+    },
+    {
+      value: 'record-and-file',
+      label: '清空记录并删除本地文件',
+      hint: '不可恢复',
+      icon: <FileX size={16} />,
+      danger: true
+    }
+  ]
+
+  if (allowFileOnly && !isBatch) {
+    options.push({
+      value: 'file-only',
+      label: '仅删除本地文件',
+      hint: '保留记录，之后可重新下载',
+      icon: <FileMinus size={16} />
+    })
+  }
+
+  const isDestructive = mode === 'record-and-file'
 
   return (
     <div className="modal-overlay" onClick={handleClose}>
       <div
         className="modal-content"
         onClick={(e) => e.stopPropagation()}
-        style={{ width: '420px' }}
+        style={{ width: '460px' }}
       >
         <div className="modal-header">
           <h3 className="modal-title" style={{ color: 'var(--error)' }}>
@@ -56,44 +91,56 @@ export function ConfirmDeleteModal({
           </button>
         </div>
 
-        <div style={{ marginBottom: '20px', fontSize: '14px', color: 'var(--text-sub)' }}>
-          <p style={{ margin: '0 0 10px 0' }}>
+        <div style={{ marginBottom: '16px', fontSize: '14px', color: 'var(--text-sub)' }}>
+          <p style={{ margin: '0 0 6px 0' }}>
             <b style={{ color: 'white' }}>{mainLine}</b>
           </p>
-          <p style={{ margin: 0, color: 'var(--error)' }}>
-            {isBatch ? '该操作将清空列表记录，且不可撤销！' : '此操作不可撤销！'}
-          </p>
+          {isBatch && activeCount > 0 && (
+            <p style={{ margin: 0, fontSize: '12px' }}>
+              进行中的 {activeCount} 个任务不受影响，会继续下载。
+            </p>
+          )}
         </div>
 
-        <div
+        <div className="delete-mode-list">
+          {options.map((opt) => (
+            <label
+              key={opt.value}
+              className={`delete-mode-item ${mode === opt.value ? 'selected' : ''} ${
+                opt.danger ? 'danger' : ''
+              }`}
+            >
+              <input
+                type="radio"
+                name="delete-mode"
+                checked={mode === opt.value}
+                onChange={() => setMode(opt.value)}
+              />
+              <span
+                className="delete-mode-icon"
+                style={{ color: opt.danger ? 'var(--error)' : 'var(--text-sub)' }}
+              >
+                {opt.icon}
+              </span>
+              <span className="delete-mode-text">
+                <b>{opt.label}</b>
+                <span className="delete-mode-hint">{opt.hint}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+
+        <p
           style={{
-            marginBottom: '24px',
-            padding: '10px 0',
-            borderTop: '1px solid var(--border)',
-            borderBottom: '1px solid var(--border)'
+            margin: '0 0 20px 0',
+            fontSize: '12px',
+            color: isDestructive ? 'var(--error)' : 'var(--text-sub)'
           }}
         >
-          <label
-            style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: '14px' }}
-          >
-            <input
-              type="checkbox"
-              checked={deleteLocal}
-              onChange={(e) => setDeleteLocal(e.target.checked)}
-              style={{
-                width: '18px',
-                height: '18px',
-                marginRight: '10px',
-                accentColor: 'var(--error)'
-              }}
-            />
-            <Trash2 size={16} color="var(--error)" style={{ marginRight: '5px' }} />
-            <b style={{ color: 'var(--error)' }}>
-              {isBatch ? '同时删除本地文件（批量）' : '同时删除本地文件'}
-            </b>
-            <span style={{ color: 'var(--text-sub)', marginLeft: '8px' }}>(谨慎操作)</span>
-          </label>
-        </div>
+          {isDestructive
+            ? '该操作会同时删除磁盘文件，且不可撤销！'
+            : '不会删除磁盘上的视频文件。'}
+        </p>
 
         <div className="modal-actions">
           <button className="modal-btn cancel" onClick={handleClose}>
@@ -102,9 +149,9 @@ export function ConfirmDeleteModal({
           <button
             className="modal-btn confirm"
             onClick={handleConfirm}
-            style={{ backgroundColor: 'var(--error)' }}
+            style={isDestructive ? { backgroundColor: 'var(--error)', color: '#fff' } : undefined}
           >
-            {isBatch ? '确认删除全部' : '确认删除'}
+            {isBatch ? '确认清空' : '确认删除'}
           </button>
         </div>
       </div>

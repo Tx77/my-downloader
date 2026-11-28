@@ -10,6 +10,7 @@ import { setupIpcHandlers } from './modules/ipc'
 import { setupDownloadHandlers } from './modules/download'
 import { setupSubtitleParserHandlers } from './modules/subtitle-parser'
 import { setupAnalysisHandlers } from './modules/analysis-pipeline'
+import { setupHlsHandlers } from './modules/hls-sniffer'
 
 // ==========================================
 // 🚨 全局 Polyfill (修复 crypto 兼容性)
@@ -115,6 +116,8 @@ function createWindow(): void {
   setupDownloadHandlers(mainWindow)
   setupSubtitleParserHandlers()
   setupAnalysisHandlers(mainWindow)
+  // 通用 HLS 嗅探兜底（yt-dlp 无 extractor 的站点）
+  setupHlsHandlers(mainWindow)
   setupAutoUpdater(mainWindow)
 }
 

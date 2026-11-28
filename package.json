@@ -1,6 +1,6 @@
 {
   "name": "my-downloader",
-  "version": "1.3.0",
+  "version": "1.5.9",
   "description": "An Electron application with React and TypeScript",
   "main": "./out/main/index.js",
   "author": "example.com",

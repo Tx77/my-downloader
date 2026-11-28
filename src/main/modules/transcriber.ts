@@ -172,7 +172,7 @@ export async function transcribe(
   audioPath: string,
   options: TranscriberOptions = {}
 ): Promise<TranscriberResult> {
-  const { model = 'medium', language = 'auto', onProgress, processSet } = options
+  const { model = 'large-v3', language = 'auto', onProgress, processSet } = options
 
   const whisperPath = getBinaryPath('whisper-cli')
   const modelPath = getModelPath(model)
@@ -294,7 +294,7 @@ export async function transcribe(
 
 // ===== 检查依赖 =====
 
-export async function checkWhisperDeps(model: string = 'medium'): Promise<{
+export async function checkWhisperDeps(model: string = 'large-v3'): Promise<{
   whisperAvailable: boolean
   modelAvailable: boolean
   modelPath: string

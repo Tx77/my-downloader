@@ -15,10 +15,13 @@ Capabilities:
 - GPU: whisper.cpp Vulkan backend (AMD 7900XTX)
 - **Transcript formatting**: paragraph breaks based on segment gaps + sentence punctuation, timestamps
 - **Bilingual translation**: `translator.ts` LLM paragraph translation (non-Chinese → Chinese), UI toggle, `transcript.bilingual.md`
+- **Universal transcript.md**: all languages generate `transcript.md` (original text with paragraph timestamps); Chinese stays in original, non-Chinese also gets `transcript.bilingual.md`
 - **Existing folder re-analysis**: reads `transcript.json` segments for precise paragraph grouping
+- **yt-dlp update button**: one-click update with real-time progress, auto-restart (packaged) or manual restart prompt (dev)
+- **Default model**: large-v3 (~3GB) for best accuracy
 - **LLM resilience**: 120s timeout, article generation failure doesn't lose summary/keypoints/mindmap
 - **Cleanup**: orphan temp file cleanup at pipeline start, kill-before-delete ordering
-- Output: `{savePath}/article/{safeTitle}/` (transcript.txt, transcript.json, transcript.bilingual.md, README.md, analysis.md, analysis.prompt.md, analysis.json)
+- Output: `{savePath}/article/{safeTitle}/` (transcript.txt, transcript.md, transcript.json, transcript.bilingual.md, README.md, analysis.md, analysis.prompt.md, analysis.json)
 
 ### Phase 2 — LLM Deep Analysis ✅
 
@@ -89,13 +92,20 @@ Existing folder analysis:
 
 `ocr` strategy in pipeline: parallel ASR+OCR → crossValidate → merged output.
 
-### Known Issues (OCR)
+### Known Issues
 
+**OCR:**
 1. Encoding: `PYTHONIOENCODING=utf-8` critical
 2. GPU: monkey-patch RapidOCR `is_dml_available()`
 3. Noise: cropBottom + text filters needed
 4. numpy<2 required
-5. Models: only medium/large-v3
+
+**Download:**
+5. yt-dlp YouTube requires `--js-runtimes node` or HTTP 403
+6. yt-dlp must be updated frequently (YouTube extraction changes)
+
+**Models:**
+7. Default: large-v3 (~3GB); medium available (~1.5GB)
 
 ## Next: Phase 4 📋
 

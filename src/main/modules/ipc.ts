@@ -1,4 +1,4 @@
-import { ipcMain, dialog, BrowserWindow, shell } from 'electron'
+import { ipcMain, dialog, BrowserWindow, shell, app } from 'electron'
 import { spawn } from 'child_process'
 import Store from 'electron-store'
 import * as fs from 'fs/promises'
@@ -38,24 +38,50 @@ function extractSubtitleTracks(json: any) {
   })
 }
 
-// 🔍 暴力获取清晰度字符串
+/** 字节 → 统一用 MB 显示（按用户要求：一律"多少兆"，不再混用 KB/GB/MiB） */
+const formatBytes = (bytes: number): string => {
+  const mb = bytes / 1024 / 1024
+  if (mb < 0.1) return '<0.1 MB'
+  return mb.toFixed(1) + ' MB'
+}
+
+// 🔍 清晰度字符串：优先真实分辨率，format_note 只作为补充
+// （YouTube 的 "Premium"/"2160p60" 这类 note 会把分辨率顶掉，
+//   导致多行都显示 "Premium"，看不出到底是多少分辨率的流）
 const getQualityString = (f: any): string => {
-  if (f.format_note && f.format_note !== 'tiny' && f.format_note !== 'undefined') {
-    return f.format_note
+  const note =
+    f.format_note && f.format_note !== 'tiny' && f.format_note !== 'undefined'
+      ? String(f.format_note)
+      : ''
+
+  // 纯音频流：显示码率比显示 "medium/high" 这种 note 更直观
+  const audioOnly = (f.vcodec === 'none' || !f.vcodec) && f.acodec && f.acodec !== 'none'
+  if (audioOnly) {
+    const kbps = f.abr || f.tbr
+    if (kbps) return `${Math.round(kbps)} kbps`
+    return note || '仅音频'
   }
-  if (f.resolution) return f.resolution
-  if (f.height) return `${f.height}p`
+
+  let res = ''
+  if (f.resolution && f.resolution !== 'audio only') res = f.resolution
+  else if (f.height) res = `${f.height}p`
+
+  if (res) {
+    if (!note || note === res) return res
+    return `${res} · ${note}`
+  }
+  if (note) return note
 
   if (f.format) {
     const match = f.format.match(/-(\d{3,4}p)/)
     if (match) return match[1]
   }
 
-  if (f.vcodec && f.vcodec !== 'none') return 'Video (Unknown)'
-  return 'Audio Only'
+  if (f.vcodec && f.vcodec !== 'none') return '未知画质'
+  return '仅音频'
 }
 
-export function setupIpcHandlers(_mainWindow: BrowserWindow) {
+export function setupIpcHandlers(mainWindow: BrowserWindow) {
   // --- 任务持久化 ---
   ipcMain.handle('get-tasks', () => store.get('tasks', []))
   ipcMain.handle('set-tasks', (_event, tasks) => {
@@ -93,6 +119,17 @@ export function setupIpcHandlers(_mainWindow: BrowserWindow) {
     } catch (e) {
       console.error('[show-item-in-folder] failed:', e)
       return false
+    }
+  })
+
+  ipcMain.handle('get-file-size', async (_event, filePath: string) => {
+    try {
+      if (!filePath || typeof filePath !== 'string') return 0
+      const target = filePath.replace(/\r?\n/g, '').replace(/^"+|"+$/g, '').trim()
+      const st = await fs.stat(target)
+      return st.isFile() ? st.size : 0
+    } catch {
+      return 0
     }
   })
 
@@ -280,11 +317,22 @@ export function setupIpcHandlers(_mainWindow: BrowserWindow) {
           try {
             const json = JSON.parse(stdoutData)
 
+            const durationSec = Number(json.duration) || 0
+
             const formats = json.formats
               .filter((f: any) => f.ext !== 'mhtml')
               .map((f: any) => {
-                const sizeBytes = f.filesize || f.filesize_approx
-                const sizeStr = sizeBytes ? (sizeBytes / 1024 / 1024).toFixed(1) + ' MB' : 'N/A'
+                // HLS(m3u8) 分段流没有 Content-Length，yt-dlp 拿不到 filesize；
+                // 但 tbr(总码率) 是有的，可以用 码率 × 时长 估算一个近似值。
+                let sizeBytes = f.filesize || f.filesize_approx
+                let estimated = false
+                if (!sizeBytes && f.tbr && durationSec > 0) {
+                  sizeBytes = (f.tbr * 1000 * durationSec) / 8
+                  estimated = true
+                }
+                const sizeStr = sizeBytes
+                  ? (estimated ? '~' : '') + formatBytes(sizeBytes)
+                  : '未知'
                 const resolutionStr = getQualityString(f)
 
                 return {
@@ -317,5 +365,63 @@ export function setupIpcHandlers(_mainWindow: BrowserWindow) {
         }
       })
     })
+  })
+
+  // --- yt-dlp 更新 ---
+  ipcMain.handle('update-ytdlp', async () => {
+    const ytDlpPath = getBinaryPath('yt-dlp')
+    return new Promise((resolve) => {
+      const child = spawn(ytDlpPath, ['-U', '--proxy', 'http://127.0.0.1:6789'])
+      let stdout = ''
+      let stderr = ''
+
+      child.stdout.on('data', (data) => {
+        const text = data.toString()
+        stdout += text
+        mainWindow.webContents.send('ytdlp-update-progress', { text })
+      })
+
+      child.stderr.on('data', (data) => {
+        const text = data.toString()
+        stderr += text
+        mainWindow.webContents.send('ytdlp-update-progress', { text })
+      })
+
+      child.on('close', (code) => {
+        const output = stdout + stderr
+        // 尝试提取版本号: "Updated yt-dlp to stable@2026.xx.xx"
+        const versionMatch = output.match(/Updated yt-dlp to\s+(\S+)/)
+        if (code === 0) {
+          resolve({
+            success: true,
+            version: versionMatch?.[1] || 'latest',
+            message: 'yt-dlp 更新成功'
+          })
+        } else {
+          resolve({
+            success: false,
+            message: stderr.trim() || stdout.trim() || `退出码: ${code}`
+          })
+        }
+      })
+
+      child.on('error', (err) => {
+        resolve({
+          success: false,
+          message: `无法启动 yt-dlp: ${err.message}`
+        })
+      })
+    })
+  })
+
+  ipcMain.handle('restart-app', async () => {
+    if (app.isPackaged) {
+      app.relaunch()
+      app.exit(0)
+    } else {
+      // 开发模式：vite dev server 已随进程退出，无法 relaunch
+      // 返回 false 让前端提示用户手动重启
+      return false
+    }
   })
 }

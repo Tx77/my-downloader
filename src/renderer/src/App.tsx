@@ -16,14 +16,21 @@ import {
   Captions,
   Users,
   Copy,
-  CheckSquare
+  CheckSquare,
+  RefreshCw,
+  RotateCw
 } from 'lucide-react'
 import './assets/base.css'
 import './assets/App.css'
 import { Toast } from './components/Toast'
 import { CustomSelect } from './components/CustomSelect'
 import { ConfirmModal, type SubtitleOptions } from './components/ConfirmModal'
-import { ConfirmDeleteModal } from './components/ConfirmDeleteModal'
+import {
+  ConfirmHlsModal,
+  type HlsVideo,
+  type HlsSniffData
+} from './components/ConfirmHlsModal'
+import { ConfirmDeleteModal, type DeleteMode } from './components/ConfirmDeleteModal'
 import { CookieManager } from './components/CookieManager'
 import { VideoAnalysisPanel } from './components/VideoAnalysisPanel'
 
@@ -43,6 +50,13 @@ interface DownloadTask {
   // ✅ 新增：记录真实落盘路径（含 .part / 合并后的 mp4 / 中间文件）
   files: string[]
   subtitleOptions?: SubtitleOptions
+
+  // 🔎 HLS 嗅探兜底任务（yt-dlp 无 extractor 时走这条路）
+  kind?: 'ytdlp' | 'hls'
+  m3u8Url?: string
+  referer?: string
+  /** HLS 任务：嗅探时拿到的总时长（秒），下载后用来校验是否被截断 */
+  durationSec?: number
 }
 
 interface SubtitleSegment {
@@ -55,6 +69,34 @@ interface SubtitleSegment {
   speakerSource?: 'detected' | 'manual' | 'ai' | 'unknown'
 }
 
+/**
+ * 统一容量单位：yt-dlp 会吐 "102.1MiB" / "1.5GiB" / "800KiB" 这种，
+ * 界面上一律换算成 MB 显示（HLS 走 ffmpeg 的那条路径本来就已经是 MB，换算后不变）。
+ */
+function sizeTextToMb(raw: string): number {
+  if (!raw) return 0
+  const m = raw.match(/^\s*~?\s*([\d.]+)\s*([KMGT])i?B\s*$/i)
+  if (!m) return 0
+  const value = parseFloat(m[1])
+  if (isNaN(value)) return 0
+  const unit = m[2].toUpperCase()
+  const mult = unit === 'K' ? 1 / 1024 : unit === 'M' ? 1 : unit === 'G' ? 1024 : 1024 * 1024
+  return value * mult
+}
+
+/** MB 数值 → 展示文本，统一成 "102.1 MB" */
+function mbToText(mb: number): string {
+  if (!mb || mb <= 0) return ''
+  return mb < 0.1 ? '<0.1 MB' : `${mb.toFixed(1)} MB`
+}
+
+/** 把大小文本规范化为 MB 文本（解析不出来则原样返回） */
+function toMb(raw: string): string {
+  if (!raw) return raw
+  const mb = sizeTextToMb(raw)
+  return mb > 0 ? mbToText(mb) : raw
+}
+
 function App(): JSX.Element {
   const [savePath, setSavePath] = useState('')
   const [sessData, setSessData] = useState('')
@@ -65,17 +107,28 @@ function App(): JSX.Element {
   const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [videoData, setVideoData] = useState<any>(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' })
+  const [toast, setToast] = useState({ show: false, message: '', type: 'success', id: 0 })
   const [tab, setTab] = useState<'all' | 'active' | 'completed' | 'interview' | 'analysis'>('all')
 
   const [tasks, setTasks] = useState<DownloadTask[]>([])
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false)
 
+  // 🔎 HLS 嗅探结果的确认弹窗
+  const [hlsData, setHlsData] = useState<HlsSniffData | null>(null)
+  const [isHlsModalOpen, setIsHlsModalOpen] = useState(false)
+
   const [globalLogs, setGlobalLogs] = useState<string[]>([])
+  const [ytdlpUpdating, setYtdlpUpdating] = useState(false)
+  const [ytdlpUpdateResult, setYtdlpUpdateResult] = useState<{ success: boolean; version?: string; message: string } | null>(null)
+  const [restartNote, setRestartNote] = useState('')
   const logEndRef = useRef<HTMLDivElement>(null)
   const persistTimerRef = useRef<any>(null)
   const tasksLoadedRef = useRef(false)
+  /** 每个任务见过的最大单流大小（MB），避免分轨下载时显示成音频大小 */
+  const maxStreamMbRef = useRef<Record<string, number>>({})
+  /** 每个任务最后一个非临时文件路径，用于完成后读取真实大小 */
+  const lastFileRef = useRef<Record<string, string>>({})
 
   const [deleteTargets, setDeleteTargets] = useState<DownloadTask[]>([])
   const [deleteMode, setDeleteMode] = useState<'single' | 'bulk'>('single')
@@ -111,7 +164,12 @@ function App(): JSX.Element {
     init()
 
     // ✅ 记录真实路径
-    window.electron.onFile(({ id, path }) => {
+    window.electron.onFile?.(({ id, path }) => {
+      // 记住最后一个"非临时"文件：合并下载时它就是最终的 mp4
+      const lower = String(path).toLowerCase()
+      if (!/\.(part|ytdl|temp)$/.test(lower)) {
+        lastFileRef.current[id] = path
+      }
       setTasks((prev) =>
         prev.map((t) => {
           if (t.id !== id) return t
@@ -124,6 +182,22 @@ function App(): JSX.Element {
 
     // 进度：已取消的不再覆盖状态
     window.electron.onProgress(({ id, log, percent, totalSize }) => {
+      // yt-dlp 对 bestvideo+bestaudio 会分两次下载（先视频后音频），
+      // 主进程发来的 totalSize 是"最后一个流"的大小 —— 音频往往只有几 MB，
+      // 所以这里取所有流里最大的那个作为展示值，避免显示成音频大小。
+      let shownSize: string | null = null
+      if (totalSize) {
+        const mb = sizeTextToMb(totalSize)
+        if (mb > 0) {
+          const prevMax = maxStreamMbRef.current[id] || 0
+          const maxMb = Math.max(prevMax, mb)
+          maxStreamMbRef.current[id] = maxMb
+          shownSize = mbToText(maxMb)
+        } else {
+          shownSize = toMb(totalSize)
+        }
+      }
+
       setTasks((prev) =>
         prev.map((t) => {
           if (t.id !== id) return t
@@ -131,7 +205,7 @@ function App(): JSX.Element {
           return {
             ...t,
             percent,
-            totalSize: totalSize || t.totalSize,
+            totalSize: shownSize || t.totalSize,
             log,
             status: 'downloading'
           }
@@ -171,6 +245,25 @@ function App(): JSX.Element {
           return t
         })
       )
+
+      // ✅ 完成后用磁盘上的真实文件大小校正显示值（合并下载最准）
+      if (code === 0) {
+        const finalPath = lastFileRef.current[id]
+        if (finalPath && window.electron.getFileSize) {
+          window.electron
+            .getFileSize(finalPath)
+            .then((bytes) => {
+              if (bytes > 0) {
+                const text = mbToText(bytes / 1024 / 1024)
+                setTasks((prev) =>
+                  prev.map((t) => (t.id === id ? { ...t, totalSize: text } : t))
+                )
+              }
+            })
+            .catch(() => undefined)
+        }
+      }
+      delete maxStreamMbRef.current[id]
     })
 
     // 错误
@@ -193,6 +286,11 @@ function App(): JSX.Element {
       if (removed > 0) {
         setGlobalLogs((prev) => [...prev, `🧹 已清理临时文件: ${removed} 个`].slice(-50))
       }
+    })
+
+    // yt-dlp 更新进度
+    window.electron.onYtdlpUpdateProgress(({ text }) => {
+      setGlobalLogs((prev) => [...prev, text.trim()].slice(-100))
     })
 
     return () => {
@@ -239,6 +337,20 @@ function App(): JSX.Element {
       )
     )
 
+    // 🔎 HLS 嗅探任务：交给 ffmpeg，事件走同一套 download-* 通道
+    if (task.kind === 'hls' && task.m3u8Url) {
+      window.electron.startDownloadHls({
+        id: task.id,
+        m3u8Url: task.m3u8Url,
+        referer: task.referer || task.url,
+        savePath: task.savePath,
+        title: task.title,
+        isAudioOnly: task.isAudioOnly,
+        expectedDurationSec: task.durationSec
+      })
+      return
+    }
+
     window.electron.startDownload(
       task.url,
       task.formatId,
@@ -251,7 +363,8 @@ function App(): JSX.Element {
   }
 
   const showToastMsg = (msg: string, type: 'success' | 'error' = 'success') => {
-    setToast({ show: true, message: msg, type: type as any })
+    // id 每次都变，保证连续弹出相同文案时计时器也能重新计时
+    setToast({ show: true, message: msg, type: type as any, id: Date.now() })
   }
 
   const handleAnalyze = async () => {
@@ -265,11 +378,76 @@ function App(): JSX.Element {
       setVideoData(data)
       setIsModalOpen(true)
     } catch (err) {
-      showToastMsg('解析失败', 'error')
-      setGlobalLogs((prev) => [...prev, `❌ 解析失败: ${err}`])
+      // yt-dlp 无 extractor（典型：DPlayer + MSE 站点）→ 走通用 HLS 嗅探兜底
+      setGlobalLogs((prev) => [...prev, `❌ yt-dlp 解析失败: ${err}`].slice(-50))
+      await fallbackToHlsSniff()
     } finally {
       setIsAnalyzing(false)
     }
+  }
+
+  /**
+   * 通用兜底：用隐藏浏览器真实加载页面，在网络层嗅探 .m3u8。
+   * 适用于 yt-dlp 没有 extractor 的站点 —— 这类站点的视频藏在 DPlayer/MSE 配置里，
+   * <video src> 是 blob: 内存句柄，任何下载器都取不到，只能嗅探真实流地址。
+   * 嗅探结果先弹窗让用户确认（可能一个页面里有多个视频）。
+   */
+  const fallbackToHlsSniff = async () => {
+    setGlobalLogs((prev) => [...prev, '🔎 yt-dlp 不支持该站点，尝试嗅探页面视频流...'].slice(-50))
+    try {
+      const sniff = await window.electron.analyzeUrlHls({ url })
+      setHlsData(sniff)
+      setIsHlsModalOpen(true)
+      setGlobalLogs((prev) =>
+        [
+          ...prev,
+          `✅ 嗅探到 ${sniff.candidates} 条流，识别出 ${sniff.videos.length} 个视频，等待确认`
+        ].slice(-50)
+      )
+    } catch (e: any) {
+      showToastMsg('解析失败：该链接既不被 yt-dlp 支持，也未嗅探到视频流', 'error')
+      setGlobalLogs((prev) => [...prev, `❌ 嗅探失败: ${e?.message || e}`].slice(-50))
+    }
+  }
+
+  /** 弹窗确认后，把勾选的视频批量加入下载队列 */
+  const handleConfirmHls = (videos: HlsVideo[]) => {
+    setIsHlsModalOpen(false)
+    if (!videos.length || !hlsData) return
+
+    const pageUrl = hlsData.pageUrl
+    const referer = hlsData.referer
+
+    const newTasks: DownloadTask[] = videos.map((v) => ({
+      id: crypto.randomUUID(),
+      url: pageUrl,
+      title: v.title,
+      status: 'queued',
+      percent: 0,
+      totalSize: '等待中...',
+      formatId: null,
+      isAudioOnly: mode === 'audio',
+      savePath,
+      ext: mode === 'audio' ? 'mp3' : 'mp4',
+      log: '已嗅探到 HLS 视频流，等待调度...',
+      files: [],
+      kind: 'hls' as const,
+      m3u8Url: v.url,
+      referer,
+      durationSec: v.durationSec
+    }))
+
+    setTasks((prev) => [...prev, ...newTasks])
+    setUrl('')
+    setHlsData(null)
+    showToastMsg(
+      newTasks.length > 1 ? `已加入下载队列（${newTasks.length} 个视频）` : '已加入下载队列'
+    )
+    setGlobalLogs((prev) =>
+      [...prev, `📥 已加入队列: ${newTasks.map((t) => t.title).join(' / ').slice(0, 160)}`].slice(
+        -50
+      )
+    )
   }
 
   const handleConfirmDownload = ({
@@ -313,19 +491,32 @@ function App(): JSX.Element {
   }
 
   const handleDeleteClick = (task: DownloadTask) => {
-    setDeleteMode('single')
     setDeleteTargets([task])
     setIsDeleteModalOpen(true)
   }
 
+  /** 历史记录 = 已完成 / 失败 / 已取消（进行中的下载不算） */
+  const isFinishedTask = (t: DownloadTask) =>
+    t.status === 'completed' || t.status === 'error' || t.status === 'canceled'
+
+  const finishedTasks = tasks.filter(isFinishedTask)
+  const activeTasks = tasks.filter(
+    (t) => t.status === 'downloading' || t.status === 'queued'
+  )
+
+  /**
+   * 「删除全部」：批量处理历史记录（已完成/失败/已取消）。
+   * 具体是"只清记录"还是"连文件一起删"，由弹窗里选择。
+   * 进行中的下载不受影响。
+   */
   const handleDeleteAllClick = () => {
-    if (tasks.length === 0) return
+    if (finishedTasks.length === 0) return
     setDeleteMode('bulk')
-    setDeleteTargets([...tasks]) // 或者用 visibleTasks：只删除当前筛选页
+    setDeleteTargets([...finishedTasks])
     setIsDeleteModalOpen(true)
   }
 
-  const handleConfirmDelete = async (deleteLocal: boolean) => {
+  const handleConfirmDelete = async (mode: DeleteMode) => {
     if (!deleteTargets.length) return
 
     // ✅ 先关弹窗
@@ -334,12 +525,20 @@ function App(): JSX.Element {
     const targets = [...deleteTargets]
     setDeleteTargets([])
 
+    const deleteFile = mode !== 'record-only'
+    const removeRecord = mode !== 'file-only'
+
     // 1) 先取消所有 downloading/queued（不删除记录也可以，但批量一般直接清）
     const needCancel = targets.filter((t) => t.status === 'downloading' || t.status === 'queued')
-    await Promise.allSettled(needCancel.map((t) => window.electron.cancelDownload(t.id)))
+    await Promise.allSettled(
+      needCancel.map(async (t) => {
+        const ok = await window.electron.cancelDownload(t.id)
+        if (!ok) await window.electron.cancelDownloadHls(t.id)
+      })
+    )
 
     // 2) 删除本地文件（只删 completed；你想 error/canceled 也删的话可加条件）
-    if (deleteLocal) {
+    if (deleteFile) {
       // 汇总路径（优先用 files，最精准）
       const paths: string[] = []
       for (const t of targets) {
@@ -366,16 +565,39 @@ function App(): JSX.Element {
       }
     }
 
-    // 3) 从列表移除（批量=清空；单个=移除一个）
+    // 3) 记录处理：移除，或（只删文件时）保留记录并标注可重新下载
     const removeIds = new Set(targets.map((t) => t.id))
-    setTasks((prev) => prev.filter((t) => !removeIds.has(t.id)))
+    if (removeRecord) {
+      setTasks((prev) => prev.filter((t) => !removeIds.has(t.id)))
+    } else {
+      setTasks((prev) =>
+        prev.map((t) =>
+          removeIds.has(t.id)
+            ? { ...t, files: [], log: '本地文件已删除（可点「重新下载」再次下载）' }
+            : t
+        )
+      )
+    }
 
-    showToastMsg(deleteMode === 'bulk' ? '已删除全部任务记录' : '任务已移除', 'success')
+    const msg =
+      mode === 'file-only'
+        ? '已删除本地文件，任务记录已保留'
+        : deleteMode === 'bulk'
+          ? mode === 'record-and-file'
+            ? `已清空 ${targets.length} 条记录并删除本地文件`
+            : `已清空 ${targets.length} 条下载记录`
+          : mode === 'record-and-file'
+            ? '已删除任务及本地文件'
+            : '任务已移除'
+
+    showToastMsg(msg, 'success')
   }
 
   const handleCancelTask = async (id: string) => {
     try {
-      const ok = await window.electron.cancelDownload(id)
+      // HLS 嗅探任务跑的是 ffmpeg，与 yt-dlp 分属不同进程表，两个通道都试
+      let ok = await window.electron.cancelDownload(id)
+      if (!ok) ok = await window.electron.cancelDownloadHls(id)
       if (!ok) {
         showToastMsg('取消失败：未找到下载进程', 'error')
         return
@@ -389,9 +611,100 @@ function App(): JSX.Element {
     }
   }
 
+  /** 重新下载：HLS 的签名地址约 1 小时过期，所以必须先重新嗅探 */
+  const handleRedownload = async (task: DownloadTask) => {
+    if (task.status === 'downloading' || task.status === 'queued') {
+      return showToastMsg('该任务正在进行中', 'error')
+    }
+
+    // 用新任务替换旧记录，避免列表里出现重复项
+    const enqueue = (patch: {
+      m3u8Url?: string
+      referer?: string
+      durationSec?: number
+      log: string
+    }) => {
+      const newTask: DownloadTask = {
+        id: crypto.randomUUID(),
+        url: task.url,
+        title: task.title,
+        status: 'queued',
+        percent: 0,
+        totalSize: '等待中...',
+        formatId: task.formatId,
+        isAudioOnly: task.isAudioOnly,
+        savePath: task.savePath || savePath,
+        ext: task.ext,
+        log: patch.log,
+        files: [],
+        subtitleOptions: task.subtitleOptions,
+        kind: task.kind,
+        m3u8Url: patch.m3u8Url,
+        referer: patch.referer,
+        durationSec: patch.durationSec ?? task.durationSec
+      }
+      setTasks((prev) => [...prev.filter((t) => t.id !== task.id), newTask])
+    }
+
+    if (task.kind === 'hls') {
+      setGlobalLogs((prev) => [...prev, `🔄 重新嗅探: ${task.title}`].slice(-50))
+      try {
+        const sniff = await window.electron.analyzeUrlHls({ url: task.url })
+        // 同一页面的标题是稳定的，用标题把"同一个视频"认回来
+        const match = sniff.videos.find((v) => v.title === task.title) || sniff.videos[0]
+        if (!match) throw new Error('页面中已找不到该视频流')
+        enqueue({
+          m3u8Url: match.url,
+          referer: sniff.referer,
+          durationSec: match.durationSec,
+          log: '已重新嗅探到视频流，等待调度...'
+        })
+        showToastMsg('已重新加入下载队列')
+      } catch (e: any) {
+        showToastMsg('重新嗅探失败：链接可能已过期或页面已变更', 'error')
+        setGlobalLogs((prev) => [...prev, `❌ 重新嗅探失败: ${e?.message || e}`].slice(-50))
+      }
+      return
+    }
+
+    enqueue({ log: '等待调度...' })
+    showToastMsg('已重新加入下载队列')
+  }
+
   const handleSelectFolder = async () => {
     const path = await window.electron.selectFolder()
     if (path) setSavePath(path)
+  }
+
+  const handleUpdateYtdlp = async () => {
+    if (ytdlpUpdating) return
+    setYtdlpUpdating(true)
+    setYtdlpUpdateResult(null)
+    setGlobalLogs((prev) => [...prev, '🔄 正在更新 yt-dlp ...'].slice(-100))
+    try {
+      const result = await window.electron.updateYtdlp()
+      setYtdlpUpdateResult(result)
+      if (result.success) {
+        setGlobalLogs((prev) => [...prev, `✅ ${result.message} (${result.version || 'latest'})`].slice(-100))
+      } else {
+        setGlobalLogs((prev) => [...prev, `❌ 更新失败: ${result.message}`].slice(-100))
+      }
+    } catch (err) {
+      const msg = (err as Error).message || String(err)
+      setYtdlpUpdateResult({ success: false, message: msg })
+      setGlobalLogs((prev) => [...prev, `❌ 更新异常: ${msg}`].slice(-100))
+    } finally {
+      setYtdlpUpdating(false)
+    }
+  }
+
+  const handleRestartApp = async () => {
+    const result = await window.electron.restartApp()
+    if (result === false) {
+      // dev 模式：无法自动重启，提示手动操作
+      setRestartNote('请手动重启: 在终端 Ctrl+C 后重新运行 pnpm dev')
+    }
+    // packaged 模式：app.relaunch() + app.exit() 已执行，不会到达这里
   }
 
   const getTaskPrimaryFilePath = (task: DownloadTask): string => {
@@ -661,6 +974,75 @@ function App(): JSX.Element {
             className="range-input"
           />
         </div>
+
+        <div className="settings-row">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {!ytdlpUpdateResult?.success ? (
+              <button
+                className="btn ytdlp-update-btn"
+                onClick={handleUpdateYtdlp}
+                disabled={ytdlpUpdating}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  width: '100%',
+                  padding: '10px',
+                  fontSize: '13px',
+                  borderRadius: '6px',
+                  border: '1px solid #444',
+                  background: ytdlpUpdating ? '#2a2a2a' : '#1e1e1e',
+                  color: ytdlpUpdating ? '#888' : '#ccc',
+                  cursor: ytdlpUpdating ? 'not-allowed' : 'pointer',
+                  transition: 'all 0.2s'
+                }}
+              >
+                {ytdlpUpdating ? (
+                  <>
+                    <RefreshCw size={14} className="spin-icon" /> 更新中...
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={14} /> 更新 yt-dlp
+                  </>
+                )}
+              </button>
+            ) : (
+              <button
+                className="btn ytdlp-restart-btn"
+                onClick={handleRestartApp}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '8px',
+                  width: '100%',
+                  padding: '10px',
+                  fontSize: '13px',
+                  borderRadius: '6px',
+                  border: '1px solid #4caf50',
+                  background: '#1a3a1a',
+                  color: '#4caf50',
+                  cursor: 'pointer',
+                  transition: 'all 0.2s'
+                }}
+              >
+                <RotateCw size={14} /> 重启应用 (yt-dlp 已更新)
+              </button>
+            )}
+            {ytdlpUpdateResult && !ytdlpUpdateResult.success && (
+              <div style={{ fontSize: '12px', color: '#ff6b6b', textAlign: 'center' }}>
+                {ytdlpUpdateResult.message}
+              </div>
+            )}
+            {restartNote && (
+              <div style={{ fontSize: '12px', color: '#ffa726', textAlign: 'center' }}>
+                {restartNote}
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       <div className="right-panel">
@@ -700,12 +1082,13 @@ function App(): JSX.Element {
           <button
             className="tab-btn"
             onClick={handleDeleteAllClick}
-            disabled={tasks.length === 0}
+            disabled={finishedTasks.length === 0}
             style={{
               marginLeft: 'auto',
               border: '1px solid var(--border)',
               color: 'var(--error)'
             }}
+            title="批量清空下载记录，可选择是否同时删除本地文件"
           >
             删除全部
           </button>
@@ -891,6 +1274,20 @@ function App(): JSX.Element {
                     <FileSearch size={18} color="var(--text-sub)" />
                   </button>
                 )}
+                {task.status !== 'downloading' && task.status !== 'queued' && (
+                  <button
+                    onClick={() => handleRedownload(task)}
+                    className="icon-btn"
+                    style={{
+                      backgroundColor: 'transparent',
+                      border: '1px solid var(--border)',
+                      padding: '8px'
+                    }}
+                    title="重新下载"
+                  >
+                    <RotateCw size={18} color="var(--text-sub)" />
+                  </button>
+                )}
                 {task.status === 'downloading' || task.status === 'queued' ? (
                   <button
                     onClick={() => handleCancelTask(task.id)}
@@ -930,9 +1327,22 @@ function App(): JSX.Element {
         isOpen={isDeleteModalOpen}
         onClose={() => setIsDeleteModalOpen(false)}
         onConfirm={handleConfirmDelete}
-        taskTitle={deleteMode === 'single' ? deleteTargets[0]?.title || '未知任务' : undefined}
+        taskTitle={deleteTargets[0]?.title || '未知任务'}
         isBatch={deleteMode === 'bulk'}
-        count={deleteMode === 'bulk' ? deleteTargets.length : 0}
+        count={deleteTargets.length}
+        activeCount={activeTasks.length}
+        allowFileOnly={deleteMode !== 'bulk'}
+      />
+
+      <ConfirmHlsModal
+        isOpen={isHlsModalOpen}
+        data={hlsData}
+        onClose={() => {
+          setIsHlsModalOpen(false)
+          setHlsData(null)
+          setGlobalLogs((prev) => [...prev, '已取消 HLS 下载'].slice(-50))
+        }}
+        onConfirm={handleConfirmHls}
       />
 
       <Toast {...toast} onClose={() => setToast((p) => ({ ...p, show: false }))} />

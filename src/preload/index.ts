@@ -17,8 +17,24 @@ const api = {
   selectFolder: () => ipcRenderer.invoke('select-folder'),
   selectAnalysisFolder: () => ipcRenderer.invoke('select-analysis-folder'),
   showItemInFolder: (filePath: string) => ipcRenderer.invoke('show-item-in-folder', filePath),
+  getFileSize: (filePath: string) => ipcRenderer.invoke('get-file-size', filePath),
   openLoginWindow: () => ipcRenderer.invoke('open-login-window'),
   analyzeUrl: (args: { url: string; sessData: string }) => ipcRenderer.invoke('analyze-url', args),
+
+  // 🔎 通用 HLS 嗅探兜底（yt-dlp 无 extractor 的站点）
+  analyzeUrlHls: (args: { url: string; proxy?: string }) =>
+    ipcRenderer.invoke('analyze-url-hls', args),
+  startDownloadHls: (args: {
+    id: string
+    m3u8Url: string
+    referer: string
+    savePath: string
+    title: string
+    isAudioOnly?: boolean
+    expectedDurationSec?: number
+  }) => ipcRenderer.send('start-download-hls', args),
+  cancelDownloadHls: (id: string) => ipcRenderer.invoke('cancel-download-hls', id),
+
   parseSubtitleFile: (filePath: string) => ipcRenderer.invoke('parse-subtitle-file', filePath),
 
   startDownload: (
@@ -100,6 +116,14 @@ const api = {
     ipcRenderer.invoke('ask-question', { analysisId, question, ...(options || {}) }),
   getLlmSettings: () => ipcRenderer.invoke('get-llm-settings'),
   saveLlmSettings: (settings: any) => ipcRenderer.invoke('save-llm-settings', settings),
+
+  updateYtdlp: () => ipcRenderer.invoke('update-ytdlp'),
+  restartApp: () => ipcRenderer.invoke('restart-app'),
+
+  onYtdlpUpdateProgress: (callback: (data: { text: string }) => void) => {
+    ipcRenderer.removeAllListeners('ytdlp-update-progress')
+    ipcRenderer.on('ytdlp-update-progress', (_event, data) => callback(data))
+  },
 
   onAnalysisProgress: (callback: (data: any) => void) => {
     ipcRenderer.removeAllListeners('analysis-progress')

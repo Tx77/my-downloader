@@ -99,11 +99,45 @@ declare global {
       selectFolder: () => Promise<string | null>
       selectAnalysisFolder: () => Promise<string | null>
       showItemInFolder: (filePath: string) => Promise<boolean>
+      getFileSize: (filePath: string) => Promise<number>
       openLoginWindow: () => Promise<string | null>
 
       // 解析
       analyzeUrl: (args: { url: string; sessData: string }) => Promise<any>
       parseSubtitleFile: (filePath: string) => Promise<SubtitleSegment[]>
+
+      // 🔎 通用 HLS 嗅探兜底
+      analyzeUrlHls: (args: { url: string; proxy?: string }) => Promise<{
+        pageTitle: string
+        pageUrl: string
+        referer: string
+        thumbnail: string
+        candidates: number
+        videos: Array<{
+          id: string
+          title: string
+          url: string
+          durationSec: number
+          durationText: string
+          resolution: string | null
+          codec: string
+          isH265: boolean
+          sizeText: string
+          variantCount: number
+          fromConfig: boolean
+          incomplete: boolean
+        }>
+      }>
+      startDownloadHls: (args: {
+        id: string
+        m3u8Url: string
+        referer: string
+        savePath: string
+        title: string
+        isAudioOnly?: boolean
+        expectedDurationSec?: number
+      }) => void
+      cancelDownloadHls: (id: string) => Promise<boolean>
 
       // 下载
       startDownload: (
@@ -213,6 +247,11 @@ declare global {
 
       onAnalysisComplete: (callback: (data: any) => void) => void
       onAnalysisError: (callback: (data: { id: string; error: string }) => void) => void
+
+      // yt-dlp 更新
+      updateYtdlp: () => Promise<{ success: boolean; version?: string; message: string }>
+      restartApp: () => Promise<boolean | void>
+      onYtdlpUpdateProgress: (callback: (data: { text: string }) => void) => void
     }
   }
 }

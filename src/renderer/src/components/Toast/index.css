@@ -13,13 +13,24 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  animation: slideDown 0.3s;
   border-left: 4px solid var(--primary);
   font-size: 14px;
+  /* 动画放在 .toast-enter / .toast-exit 上，避免两者互相覆盖 */
 }
 
 .toast-container.error {
   border-left-color: var(--error);
+}
+
+/* --- 进入：从上方滑入 --- */
+.toast-enter {
+  animation: slideDown 0.3s ease-out both;
+}
+
+/* --- 退出：从下往上滑出并淡出 --- */
+.toast-container.toast-exit {
+  animation: toastOutUp 0.22s ease-in both;
+  pointer-events: none;
 }
 
 @keyframes slideDown {
@@ -30,5 +41,16 @@
   to {
     transform: translate(-50%, 0);
     opacity: 1;
+  }
+}
+
+@keyframes toastOutUp {
+  from {
+    transform: translate(-50%, 0);
+    opacity: 1;
+  }
+  to {
+    transform: translate(-50%, -28px);
+    opacity: 0;
   }
 }

@@ -110,6 +110,8 @@ resources/
 - 导出格式 (PDF/HTML)
 - 分析模板优化 (TED 演讲等特定内容类型)
 
+**Phase 3.7 已完成 (2026-07-02)**: 模型默认 large-v3 / yt-dlp 更新入口 / 全语言 transcript.md / JS runtime 修复
+
 详见 `.claude/skills/video-analysis/plan.md`
 
 ## 踩过的坑 (Gotchas)
@@ -132,6 +134,8 @@ resources/
 16. **转录翻译**: `translator.ts` 新增模块。用 LLM 翻译段落数组，单次调用完成。`translateParagraphs()` 导入 `callLLM` + `extractJson`（已 export）。`transcribe()` 从 whisper JSON 提取检测语言。翻译失败不阻塞流水线。
 17. **临时文件清理**: Windows 上 `fs.unlink` 会因进程锁文件而静默失败 → 视频残留。IPC error handler 必须先 `killAllProcesses`，等 800ms，再 `cleanupAnalysisFiles`。流水线启动时 `cleanupOrphanTempFiles` 清理之前残留。
 18. **已有文件夹分析**: `readExistingTranscript` 优先读 `transcript.json`（含真实 segments + 时间戳），Fallback 到 `transcript.txt`。JSON 里的 segments 用于 `groupTranscriptParagraphs` 精确分段，纯文本则按句末标点拆分。
+19. **yt-dlp YouTube 下载**: 必须传 `--js-runtimes node`，否则 YouTube 提取已弃用无 JS runtime 的模式，会导致 HTTP 403。系统需安装 Node.js 且在 PATH 中。
+20. **yt-dlp 更新重启**: `restart-app` handler 在 dev 模式下返回 false 不执行 relaunch（vite dev server 会随进程退出），UI 显示手动重启提示。打包模式下正常 `app.relaunch()` + `app.exit(0)`。
 
 ## 文档维护规则
 

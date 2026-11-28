@@ -258,7 +258,31 @@ async function saveAnalysisFiles(
 
   await fs.writeFile(readmePath, readmeContent, 'utf8')
 
-  // 双语对照文件
+  // 原文 Markdown（所有语言都生成）
+  if (transcript.paragraphs?.length) {
+    const transcriptMdPath = join(articleDir, 'transcript.md')
+    const mdLines: string[] = [
+      `# ${videoInfo.title}`,
+      '',
+      `- **语言**: ${language}`,
+      `- **分段数**: ${transcript.paragraphs.length}`,
+      ...(transcript.language && transcript.language !== language ? [`- **检测语言**: ${transcript.language}`] : []),
+      '',
+      '---',
+      ''
+    ]
+    for (const para of transcript.paragraphs) {
+      mdLines.push(`### [${formatTimestampMs(para.startMs)}]`)
+      mdLines.push('')
+      mdLines.push(para.text)
+      mdLines.push('')
+      mdLines.push('---')
+      mdLines.push('')
+    }
+    await fs.writeFile(transcriptMdPath, mdLines.join('\n'), 'utf8')
+  }
+
+  // 双语对照文件（非中文 → 中文翻译时生成）
   if (transcript.translation?.paragraphs?.length && transcript.paragraphs?.length) {
     const bilingualPath = join(articleDir, 'transcript.bilingual.md')
     const bilingualLines: string[] = [
@@ -832,7 +856,31 @@ async function runExistingFolderAnalysis(
     ...(llm.classification ? { classification: llm.classification } : {})
   }, null, 2), 'utf8')
 
-  // 生成双语对照文件
+  // 原文 Markdown（所有语言都生成）
+  if (translated.paragraphs?.length) {
+    const transcriptMdPath = join(request.folderPath, 'transcript.md')
+    const lang = translated.language || language || 'unknown'
+    const mdLines: string[] = [
+      `# ${title}`,
+      '',
+      `- **语言**: ${lang}`,
+      `- **分段数**: ${translated.paragraphs.length}`,
+      '',
+      '---',
+      ''
+    ]
+    for (const para of translated.paragraphs) {
+      mdLines.push(`### [${formatTimestampMs(para.startMs)}]`)
+      mdLines.push('')
+      mdLines.push(para.text)
+      mdLines.push('')
+      mdLines.push('---')
+      mdLines.push('')
+    }
+    await fs.writeFile(transcriptMdPath, mdLines.join('\n'), 'utf8')
+  }
+
+  // 生成双语对照文件（非中文 → 中文翻译时生成）
   if (translated.translation?.paragraphs?.length && translated.paragraphs?.length) {
     const bilingualPath = join(request.folderPath, 'transcript.bilingual.md')
     const bilingualLines: string[] = [
@@ -887,7 +935,7 @@ async function runPipeline(
   mainWindow: BrowserWindow,
   request: AnalysisRequest
 ): Promise<AnalysisResult> {
-  const { id, url, savePath, sessData, strategy = 'subtitle-first', model = 'medium', language = 'auto' } = request
+  const { id, url, savePath, sessData, strategy = 'subtitle-first', model = 'large-v3', language = 'auto' } = request
   const pipelineStart = Date.now()
 
   const emitProgress = (stage: AnalysisStage, percent: number, overallPercent: number, message: string) => {
@@ -1328,6 +1376,10 @@ async function downloadAndParseSubtitles(
         })
       }
 
+      // 从文件名提取语言代码（如 analysis_xxx_sub.zh-Hans.vtt → zh-Hans）
+      const langMatch = subtitleFiles[0].match(/\.([a-z]{2,3}(?:-[A-Z][a-z]+)?)\.(?:vtt|srt)$/i)
+      const detectedLang = langMatch?.[1] || 'unknown'
+
       // 清理所有下载的字幕文件（yt-dlp 可能下载了多个语言版本）
       for (const f of subtitleFiles) {
         try { await fs.unlink(join(savePath, f)) } catch {}
@@ -1338,7 +1390,7 @@ async function downloadAndParseSubtitles(
       resolve({
         fullText: formatTranscript(segments),
         segments,
-        language: 'zh',
+        language: detectedLang,
         processingTime: 0,
         paragraphs: groupTranscriptParagraphs(segments)
       })
@@ -1397,7 +1449,7 @@ export function setupAnalysisHandlers(mainWindow: BrowserWindow) {
   })
 
   ipcMain.handle('check-analysis-deps', async () => {
-    return checkWhisperDeps('medium')
+    return checkWhisperDeps('large-v3')
   })
 
   ipcMain.handle('list-existing-transcripts', async (_event, folderPath: string) => {

@@ -420,3 +420,12 @@
   user-select: text;
   word-break: break-word;
 }
+
+/* yt-dlp update button animations */
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+.spin-icon {
+  animation: spin 1s linear infinite;
+}
